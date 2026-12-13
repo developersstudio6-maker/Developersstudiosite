@@ -556,24 +556,27 @@ export const ARCADE_GAMES: {
     id: 'velocity-drift',
     title: 'Velocity Drift 3D',
     genre: '3D Highway Racer',
-    tagline: 'Weave a custom PBR GT coupe through neon-lit night traffic and snag orange turbo cells.',
-    controlsHint: 'A/D or ←/→ to steer · W/↑ to boost · Touch Left/Right on mobile',
+    tagline:
+      'Weave through night highway traffic, chain near-miss overtakes to charge Nitro Overdrive, and grab shields.',
+    controlsHint: 'A/D or ←/→ steer · W/↑/Space Nitro · C camera · P pause · Swipe on mobile',
     accent: '#D65F24',
   },
   {
     id: 'starforge-interceptor',
     title: 'Starforge Interceptor',
     genre: '3D Orbital Shooter',
-    tagline: 'Pilot an armored starfighter, fire twin plasma bolts, and intercept incoming drone waves.',
-    controlsHint: 'A/D or ←/→ to strafe · Space / Tap Fire to shoot',
+    tagline:
+      'Dodge incoming plasma volleys, grab Triple-Shot & Shield power-ups, and defeat Dreadnought wave bosses.',
+    controlsHint: 'A/D or ←/→ strafe · Space/W Fire · C camera · P pause · Drag/Tap on mobile',
     accent: '#2563EB',
   },
   {
     id: 'cyber-runner',
     title: 'Cyber Runner 3D',
     genre: '3D Precision Parkour',
-    tagline: 'Sprint an articulated studio mech across lanes, leap laser barriers, and bank energy cores.',
-    controlsHint: 'A/D or ←/→ to switch lanes · Space / W / Tap Jump to leap',
+    tagline:
+      'Chain jetpack double-jumps over laser fences, slide under overhead gates, and trigger Magnet Core bursts.',
+    controlsHint: 'A/D lanes · W/Space Jump (x2 Double Jump) · S/↓ Slide · Swipe on mobile',
     accent: '#00B050',
   },
 ];

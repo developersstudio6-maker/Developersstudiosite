@@ -225,6 +225,7 @@ export interface TaskRecord {
 
 export interface JobApplicationRecord {
   id: string;
+  application_number?: string;
   full_name: string;
   phone: string;
   email: string;
@@ -244,6 +245,23 @@ export interface JobApplicationRecord {
   account_activated: number;
   submitted_at: string;
   updated_at: string;
+}
+
+export interface PublicApplicationStatus {
+  applicationNo: string;
+  applicantName: string;
+  applyingPosition: string;
+  experienceLevel: string;
+  status: 'pending' | 'under_review' | 'interview' | 'approved' | 'rejected';
+  statusLabel: string;
+  statusMessage: string;
+  stageStep: number;
+  interviewDate: string;
+  approvedRoleLabel: string | null;
+  accountActivated: boolean;
+  submittedAt: string;
+  updatedAt: string;
+  approvedAt: string | null;
 }
 
 export interface MemberInvitationSummary {
@@ -515,6 +533,22 @@ export const adminApi = {
       body: { currentPassword, newPassword },
     }),
 
+  bulkResetPasswords: (
+    token: string,
+    updates: Array<{ staffId: string; newPassword: string }>
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      updatedCount: number;
+      token?: string;
+      expiresAt?: number;
+      message: string;
+    }>('/staff/bulk-reset-passwords', {
+      method: 'POST',
+      token,
+      body: { updates },
+    }),
+
   // Public Recruitment Application & Invitation Activation
   submitPublicApplication: (payload: {
     fullName: string;
@@ -529,10 +563,15 @@ export const adminApi = {
     resumeMimeType?: string;
     whyJoin: string;
   }) =>
-    apiFetch<{ id: string; submittedAt: string; message: string }>('/public/apply', {
+    apiFetch<{ id: string; applicationNo: string; status: string; submittedAt: string; message: string }>('/public/apply', {
       method: 'POST',
       body: payload,
     }),
+
+  trackPublicApplication: (applicationNo: string) =>
+    apiFetch<PublicApplicationStatus>(
+      `/public/application-status?applicationNo=${encodeURIComponent(applicationNo.trim())}`
+    ),
 
   verifyInvite: (token: string) =>
     apiFetch<VerifiedInvitationPayload>(`/invitations/verify?token=${encodeURIComponent(token)}`),

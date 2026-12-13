@@ -10,6 +10,7 @@ import {
   Gavel,
   Globe,
   GraduationCap,
+  HardDrive,
   Inbox,
   IndianRupee,
   LayoutDashboard,
@@ -70,6 +71,7 @@ import {
   type WorkspaceNavId,
 } from './ExecutiveWorkspaceModules';
 import { WebsiteCmsModule } from './WebsiteCmsModule';
+import { MediaVaultModule } from './MediaVaultModule';
 
 const SECURITY_AUDIT_ROLES: ReadonlySet<ExecutiveRoleCode> = new Set(['CEO', 'CTO', 'CFO', 'COO']);
 const FINANCE_AUTHORIZED_ROLES: ReadonlySet<ExecutiveRoleCode> = new Set(['CEO', 'CFO']);
@@ -756,6 +758,14 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
         badge: 0,
       },
       {
+        id: 'media',
+        label: 'Office File Vaults',
+        icon: HardDrive,
+        group: 'Operations',
+        show: true,
+        badge: 0,
+      },
+      {
         id: 'finance',
         label: 'Finance Vault',
         icon: IndianRupee,
@@ -792,7 +802,7 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
         label: 'Live Website CMS',
         icon: Globe,
         group: 'Governance',
-        show: session.user.roleCode === 'CEO',
+        show: session.user.roleCode === 'CEO' || session.user.roleCode === 'CTO',
         badge: 0,
       },
       {
@@ -859,7 +869,7 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
         onAuthenticated={(next) => {
           onSessionChange(next);
           setActiveTab('overview');
-          onToast(`Signed in as ${next.user.fullName} (${next.user.roleCode}).`);
+          onToast(`Signed in as ${next.user.fullName} (${next.user.roleCode}) — Check-in recorded automatically.`);
         }}
         onVaultBootstrapped={async () => {
           await loadStatus();
@@ -906,7 +916,7 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
       // ignore
     }
     onSessionChange(null);
-    onToast('Signed out of Executive Dashboard.');
+    onToast('Signed out — Check-out time recorded automatically.');
   };
 
   const handleQuickCheckIn = async (action: 'checkin' | 'checkout') => {
@@ -1110,7 +1120,7 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
               </span>
             </button>
 
-            {session.user.roleCode === 'CEO' && (
+            {(session.user.roleCode === 'CEO' || session.user.roleCode === 'CTO') && (
               <button
                 type="button"
                 onClick={() => setActiveTab('website')}
@@ -1263,6 +1273,7 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
               <AttendanceOperationsModule
                 session={session}
                 logs={attendance}
+                staff={staff}
                 onRecordUpsert={(rec) => setAttendance((prev) => upsertById(prev, rec))}
                 onToast={onToast}
               />
@@ -1301,7 +1312,15 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
               />
             )}
 
-            {activeTab === 'website' && session.user.roleCode === 'CEO' && (
+            {activeTab === 'media' && (
+              <MediaVaultModule
+                session={session}
+                firebaseUser={firebaseUser}
+                onToast={onToast}
+              />
+            )}
+
+            {activeTab === 'website' && (session.user.roleCode === 'CEO' || session.user.roleCode === 'CTO') && (
               <WebsiteCmsModule
                 session={session}
                 firebaseUser={firebaseUser}
@@ -1316,6 +1335,7 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
             {activeTab === 'security' && canSeeSecurityAudit && (
               <SecurityAuditModule
                 session={session}
+                staff={staff}
                 auditLogs={auditLogs}
                 onTokenRotated={(token, expiresAt) => onSessionChange({ ...session, token, expiresAt })}
                 onToast={onToast}

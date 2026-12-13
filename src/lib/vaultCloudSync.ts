@@ -320,7 +320,12 @@ export async function autoReconcileVaultWithCloud(user: User): Promise<CloudSync
     return restoreVaultFromFirestore({ user, force: false });
   }
 
-  if (status.initialized && (!cloudMeta?.exists || !cloudMeta.claimed)) {
+  if (
+    status.initialized &&
+    (!cloudMeta?.exists ||
+      !cloudMeta.claimed ||
+      (Number(status.vaultRevision) || 0) > (Number(cloudMeta.vaultRevision) || 0))
+  ) {
     return backupVaultToFirestore({ user });
   }
 

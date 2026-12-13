@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { authenticateSessionTokenForWs, createAdminVaultRouter } from './server/adminVault.ts';
 import { createSiteRouter, listSiteProjects } from './server/siteRouter.ts';
+import { createMediaRouter } from './server/mediaRouter.ts';
 import { attachAdminRealtimeServer } from './server/realtimeHub.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,9 +21,10 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '14mb' }));
 app.use('/api/admin', createAdminVaultRouter());
 app.use('/api/site', createSiteRouter());
+app.use('/api/media', createMediaRouter());
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,

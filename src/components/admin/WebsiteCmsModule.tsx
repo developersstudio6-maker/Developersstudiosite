@@ -6,12 +6,14 @@ import {
   ExternalLink,
   FolderPlus,
   Globe,
+  Image as ImageIcon,
   Loader2,
   MessageSquareQuote,
   RefreshCw,
   Save,
   Trash2,
   Trophy,
+  Upload,
 } from 'lucide-react';
 import type { ExecutiveSession } from '../../lib/adminApi';
 import type {
@@ -22,6 +24,7 @@ import type {
   TestimonialRecord,
 } from '../../lib/firebase';
 import { siteApi } from '../../lib/siteApi';
+import { mediaApi } from '../../lib/mediaApi';
 
 interface WebsiteCmsModuleProps {
   session: ExecutiveSession;
@@ -67,6 +70,8 @@ export const WebsiteCmsModule: React.FC<WebsiteCmsModuleProps> = ({
   const [projTech, setProjTech] = useState('React, TypeScript, Node.js');
   const [projHighlights, setProjHighlights] = useState('');
   const [projUrl, setProjUrl] = useState('');
+  const [projImageUrl, setProjImageUrl] = useState('');
+  const [uploadingCover, setUploadingCover] = useState(false);
 
   const authCtx = {
     execToken: session.token,
@@ -151,6 +156,7 @@ export const WebsiteCmsModule: React.FC<WebsiteCmsModuleProps> = ({
             .map((s) => s.trim())
             .filter(Boolean),
           liveUrl: projUrl.trim() || undefined,
+          imageUrl: projImageUrl.trim() || undefined,
           featured: true,
         },
         authCtx
@@ -158,6 +164,7 @@ export const WebsiteCmsModule: React.FC<WebsiteCmsModuleProps> = ({
       setProjects(res.projects);
       setProjTitle('');
       setProjSummary('');
+      setProjImageUrl('');
       setProjHighlights('');
       setProjUrl('');
       onToast('Portfolio project published live on the website!');
@@ -390,6 +397,74 @@ export const WebsiteCmsModule: React.FC<WebsiteCmsModuleProps> = ({
             placeholder="Key highlights (one per line)"
             className="w-full p-3 rounded-xl bg-[#F8F7F5] border border-neutral-300 text-xs"
           />
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-xl bg-[#F8F7F5] border border-neutral-200">
+            <div className="flex items-center gap-2.5 flex-1 min-w-0">
+              {projImageUrl ? (
+                <img
+                  src={projImageUrl}
+                  alt="Project cover preview"
+                  className="w-12 h-12 rounded-lg object-cover border border-neutral-300 shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-lg bg-neutral-200/70 text-neutral-500 flex items-center justify-center shrink-0">
+                  <ImageIcon className="w-5 h-5" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#111111] truncate">
+                  {projImageUrl ? 'Cover Photo Saved on Server' : 'Project Cover Photo (Optional)'}
+                </div>
+                <div className="text-[11px] text-neutral-500 truncate">
+                  {projImageUrl || 'Upload PNG/JPG/WEBP directly to the server media vault'}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-neutral-100 border border-neutral-300 text-xs font-semibold text-[#111111] cursor-pointer">
+                {uploadingCover ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D65F24]" /> : <Upload className="w-3.5 h-3.5 text-[#D65F24]" />}
+                <span>{uploadingCover ? 'Uploading...' : projImageUrl ? 'Change Photo' : 'Upload Photo'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="hidden"
+                  disabled={uploadingCover}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUploadingCover(true);
+                    try {
+                      const uploaded = await mediaApi.uploadFile(
+                        file,
+                        {
+                          title: projTitle.trim() ? `${projTitle.trim()} Cover` : undefined,
+                          vaultScope: 'website',
+                          folder: 'projects',
+                        },
+                        authCtx
+                      );
+                      setProjImageUrl(uploaded.url);
+                      onToast(`Uploaded cover photo to server (${uploaded.url}).`);
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : 'Photo upload failed.', 'error');
+                    } finally {
+                      setUploadingCover(false);
+                      e.target.value = '';
+                    }
+                  }}
+                />
+              </label>
+              {projImageUrl && (
+                <button
+                  type="button"
+                  onClick={() => setProjImageUrl('')}
+                  className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
 
           <button
             type="submit"

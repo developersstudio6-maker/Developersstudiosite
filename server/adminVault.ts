@@ -408,6 +408,7 @@ for (const sql of FINANCE_MIGRATIONS) {
 const INQUIRY_MIGRATIONS = [
   "ALTER TABLE studio_inquiries ADD COLUMN user_id TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE studio_inquiries ADD COLUMN client_note TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE job_applications ADD COLUMN application_number TEXT NOT NULL DEFAULT ''",
 ];
 for (const sql of INQUIRY_MIGRATIONS) {
   try {
@@ -416,6 +417,37 @@ for (const sql of INQUIRY_MIGRATIONS) {
     // Column already exists
   }
 }
+
+function generateApplicationNumber(dateIso?: string): string {
+  const year = (dateIso || new Date().toISOString()).slice(0, 4);
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const bytes = crypto.randomBytes(6);
+    let suffix = '';
+    for (let i = 0; i < 6; i++) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+    const candidate = `DS-APP-${year}-${suffix}`;
+    const exists = db
+      .prepare('SELECT id FROM job_applications WHERE upper(application_number) = ? LIMIT 1')
+      .get(candidate) as { id: string } | undefined;
+    if (!exists) return candidate;
+  }
+  return `DS-APP-${year}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+function backfillApplicationNumbers(): void {
+  const missing = db
+    .prepare(
+      "SELECT id, submitted_at FROM job_applications WHERE application_number IS NULL OR trim(application_number) = ''"
+    )
+    .all() as Array<{ id: string; submitted_at: string }>;
+  for (const row of missing) {
+    const appNo = generateApplicationNumber(row.submitted_at);
+    db.prepare('UPDATE job_applications SET application_number = ? WHERE id = ?').run(appNo, row.id);
+  }
+}
+backfillApplicationNumbers();
 function backfillFinanceFields(): void {
   db.exec('UPDATE finance_entries SET subtotal_inr = amount_inr WHERE (subtotal_inr IS NULL OR subtotal_inr <= 0) AND amount_inr > 0;');
   const missingInv = db
@@ -440,6 +472,100 @@ if (!financeZeroResetDone) {
     "DELETE FROM role_permission_overrides WHERE permission_key LIKE 'finance.%' AND role_code NOT IN ('CEO', 'CFO')"
   ).run();
   db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('finance_zero_reset_v1', '1')").run();
+}
+
+// One-time verified finance entry: Targeto domain (targeto.in) purchased on GoDaddy by CEO Anikat (27 Jul 2026)
+const targetoDomainSeedDone = db
+  .prepare("SELECT value FROM vault_meta WHERE key = 'fin_seed_targeto_domain_20260727'")
+  .get() as { value: string } | undefined;
+if (!targetoDomainSeedDone) {
+  const existingTargetoEntry = db
+    .prepare("SELECT id FROM finance_entries WHERE id = 'fin_targeto_domain_20260727'")
+    .get() as { id: string } | undefined;
+  if (!existingTargetoEntry) {
+    const txTimestamp = '2026-07-27T12:42:00.000Z';
+    const invNum = generateInvoiceNumber();
+    const notesText = [
+      'Domain: targeto.in (Targeto) purchased on GoDaddy by CEO Anikat.',
+      'Total Paid: ₹116.82 (Base ₹99.00 + 18% GST ₹17.82 — CGST 9% ₹8.91 + SGST 9% ₹8.91).',
+      "Status: Completed — Receiver's bank confirmed deposit of money to GoDaddy's bank account.",
+      'Timestamp: 27 Jul 2026, 6:12 pm (Payment started, debited, sent to GoDaddy & completed at 6:12 pm).',
+      'UPI Transaction ID: 657485076898',
+      'Google Transaction ID: CICAgLjsu5idMg',
+      'To: GoDaddy (••••bdpg@hdfcbank)',
+      'From: ANIKAT (Jammu & Kashmir Bank 0656 · ••••it10@okaxis on Google Pay)',
+      'Receipt Proof: /assets/aistudio/image_4b6743a1.png',
+    ].join('\n');
+
+    db.prepare(
+      `INSERT INTO finance_entries (
+        id, entry_type, title, category, party_name, amount_inr, subtotal_inr, gst_rate, gst_amount_inr,
+        payment_status, payment_method, invoice_number, party_gstin, due_date, bank_account,
+        paid_for, funding_source, project_name, party_contact, equity_or_terms, paid_by_name,
+        round_stage, equity_percent, valuation_inr, capital_allocation,
+        reference_code, entry_date, notes, created_by_id, created_by_name, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'fin_targeto_domain_20260727',
+      'expense',
+      'Targeto Domain Purchase (targeto.in)',
+      'Domain & Hosting',
+      'GoDaddy',
+      116.82,
+      99,
+      18,
+      17.82,
+      'paid',
+      'Google Pay (UPI)',
+      invNum,
+      '',
+      '2026-07-27',
+      'Jammu & Kashmir Bank 0656 (••••it10@okaxis)',
+      'Our Company',
+      'CEO Personal Account (Jammu & Kashmir Bank 0656)',
+      'Targeto (targeto.in)',
+      '••••bdpg@hdfcbank',
+      'Domain Registration · 18% GST Inclusive',
+      'Anikat (CEO)',
+      '',
+      0,
+      0,
+      '',
+      'UPI: 657485076898 | GPay: CICAgLjsu5idMg',
+      '2026-07-27',
+      notesText,
+      'exec_ceo_anikat',
+      'Anikat (CEO)',
+      txTimestamp,
+      txTimestamp
+    );
+
+    db.prepare(
+      `INSERT OR IGNORE INTO audit_logs (
+        id, actor_id, actor_name, actor_role, action, target_type, target_summary, ip_address, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'audit_fin_targeto_domain_20260727',
+      'exec_ceo_anikat',
+      'Anikat',
+      'CEO',
+      'finance.created',
+      'finance',
+      'Targeto Domain Purchase (targeto.in) · ₹116.82 incl. 18% GST · GoDaddy · UPI 657485076898 · GPay CICAgLjsu5idMg',
+      'verified-receipt',
+      txTimestamp
+    );
+
+    const revRow = db.prepare("SELECT value FROM vault_meta WHERE key = 'vault_revision'").get() as
+      | { value: string }
+      | undefined;
+    const nextRev = (Number(revRow?.value) || 0) + 1;
+    db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('vault_revision', ?)").run(String(nextRev));
+    db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('last_mutated_at', ?)").run(
+      new Date().toISOString()
+    );
+  }
+  db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('fin_seed_targeto_domain_20260727', '1')").run();
 }
 
 function generateInvoiceNumber(): string {
@@ -509,15 +635,19 @@ async function getLiveFxRates() {
   );
 }
 
-function hashPassword(password: string): string {
+function hashPassword(password: string, supersededEnvPasscode?: string | null): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
+  if (supersededEnvPasscode !== undefined) {
+    const envFp = supersededEnvPasscode ? sha256Hex(supersededEnvPasscode).slice(0, 32) : 'none';
+    return `scrypt$${salt}$${derived}$v2:${envFp}`;
+  }
   return `scrypt$${salt}$${derived}`;
 }
 
 function verifyPasswordHash(password: string, stored: string): boolean {
   const parts = stored.split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  if ((parts.length !== 3 && parts.length !== 4) || parts[0] !== 'scrypt') return false;
   const [, salt, hexHash] = parts;
   if (!salt || !hexHash) return false;
   try {
@@ -545,6 +675,55 @@ function getEnvPasscodeForRole(role: ExecutiveRoleCode): string | null {
   if (!envKey) return null;
   const val = process.env[envKey];
   return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+}
+
+function isVaultRotationSupersedingEnv(storedHash: string, envPasscode: string): boolean {
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'scrypt' || !parts[3].startsWith('v2:')) return false;
+  const supersededFp = parts[3].slice(3);
+  if (!supersededFp || supersededFp === 'none') return false;
+  const currentEnvFp = sha256Hex(envPasscode).slice(0, 32);
+  return timingSafeCompareStrings(supersededFp, currentEnvFp);
+}
+
+function verifyStaffAccountPassword(candidate: StaffAccountRow, password: string): boolean {
+  if (candidate.status !== 'active') return false;
+  const role = normalizeRoleCode(candidate.role_code);
+  const envOverride = getEnvPasscodeForRole(role);
+  const trimmed = password.trim();
+  const candidatesToTest = trimmed.length > 0 && trimmed !== password ? [password, trimmed] : [password];
+
+  if (envOverride !== null && !isVaultRotationSupersedingEnv(candidate.password_hash, envOverride)) {
+    return candidatesToTest.some((pwd) => timingSafeCompareStrings(pwd, envOverride));
+  }
+  return candidatesToTest.some((pwd) => verifyPasswordHash(pwd, candidate.password_hash));
+}
+
+function clearLoginRateLimitsForStaff(username: string, role: ExecutiveRoleCode): void {
+  const keysToMatch = new Set<string>([
+    username.trim().toLowerCase(),
+    role.toLowerCase(),
+  ]);
+  for (const mapKey of Array.from(loginAttempts.keys())) {
+    const idx = mapKey.indexOf('::');
+    const idPart = idx !== -1 ? mapKey.slice(idx + 2).toLowerCase() : mapKey.toLowerCase();
+    if (keysToMatch.has(idPart)) {
+      loginAttempts.delete(mapKey);
+    }
+  }
+}
+
+function isCeoCreatedRecord(createdBy: unknown): boolean {
+  if (typeof createdBy !== 'string') return false;
+  return /\(CEO\)\s*$/i.test(createdBy.trim());
+}
+
+function isStaffIdCeo(staffId: string): boolean {
+  if (!staffId) return false;
+  const row = db.prepare('SELECT role_code FROM staff_accounts WHERE id = ?').get(staffId) as
+    | { role_code: string }
+    | undefined;
+  return Boolean(row && normalizeRoleCode(row.role_code) === 'CEO');
 }
 
 function allCoreEnvPasscodesConfigured(): boolean {
@@ -2067,15 +2246,19 @@ export function createAdminVaultRouter(): express.Router {
           );
         } else if (tbl === 'job_applications') {
           const skillsArr = Array.isArray(rec.skills) ? rec.skills : [];
+          const submittedAtVal = cleanStr(rec.submitted_at, 60) || new Date().toISOString();
+          const appNoVal =
+            cleanStr(rec.application_number, 40) || generateApplicationNumber(submittedAtVal);
           db.prepare(
             `INSERT OR REPLACE INTO job_applications (
-              id, full_name, phone, email, applying_position, skills_json, experience_level,
+              id, application_number, full_name, phone, email, applying_position, skills_json, experience_level,
               portfolio_url, resume_file_name, resume_stored_name, resume_mime, why_join,
               status, hr_notes, interview_date, recommended_role, ceo_decision_note,
               approved_by_ceo_at, account_activated, submitted_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             cleanStr(rec.id, 80),
+            appNoVal,
             cleanStr(rec.full_name, 120),
             cleanStr(rec.phone, 30),
             cleanStr(rec.email, 160),
@@ -2094,8 +2277,8 @@ export function createAdminVaultRouter(): express.Router {
             cleanStr(rec.ceo_decision_note, 600),
             cleanStr(rec.approved_by_ceo_at, 60) || null,
             Number(rec.account_activated) ? 1 : 0,
-            cleanStr(rec.submitted_at, 60),
-            cleanStr(rec.updated_at, 60)
+            submittedAtVal,
+            cleanStr(rec.updated_at, 60) || submittedAtVal
           );
         } else if (tbl === 'notifications') {
           db.prepare(
@@ -2135,6 +2318,7 @@ export function createAdminVaultRouter(): express.Router {
       db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('claimed', '1')").run();
       db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('seeded_v2', '1')").run();
       db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('finance_zero_reset_v1', '1')").run();
+      db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('fin_seed_targeto_domain_20260727', '1')").run();
       db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('vault_revision', ?)").run(String(incomingRevision));
       db.exec('COMMIT');
       db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -2259,7 +2443,8 @@ export function createAdminVaultRouter(): express.Router {
       return;
     }
 
-    const identifier = cleanStr(req.body?.identifier, 80).toLowerCase();
+    const rawIdentifier = cleanStr(req.body?.identifier, 80);
+    const identifier = rawIdentifier.replace(/^@+/, '').trim().toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 128) : '';
     if (!identifier || !password) {
       res.status(400).json({ error: 'Please enter both username and password.' });
@@ -2276,18 +2461,59 @@ export function createAdminVaultRouter(): express.Router {
       return;
     }
 
-    const user = db.prepare('SELECT * FROM staff_accounts WHERE lower(username) = ? LIMIT 1').get(identifier) as
-      | StaffAccountRow
-      | undefined;
+    const verifyCandidatePassword = (candidate: StaffAccountRow): boolean => {
+      return verifyStaffAccountPassword(candidate, password);
+    };
+
+    // 1) Case-insensitive username lookup (capital or small letters both work)
+    let user = db
+      .prepare('SELECT * FROM staff_accounts WHERE lower(trim(username)) = ? LIMIT 1')
+      .get(identifier) as StaffAccountRow | undefined;
 
     let validPassword = false;
-    if (user && user.status === 'active') {
-      const role = normalizeRoleCode(user.role_code);
-      const envOverride = getEnvPasscodeForRole(role);
-      if (envOverride !== null) {
-        validPassword = timingSafeCompareStrings(password, envOverride);
-      } else {
-        validPassword = verifyPasswordHash(password, user.password_hash);
+    if (user) {
+      validPassword = verifyCandidatePassword(user);
+    }
+
+    // 2) Case-insensitive post / role alias lookup (e.g., CEO, ceo, CFO, CTO, COO, CMO, HR, hr_manager)
+    if (!user || !validPassword) {
+      const compactPost = identifier.replace(/[\s_-]+/g, '');
+      const postAliasMap: Record<string, ExecutiveRoleCode> = {
+        ceo: 'CEO',
+        chiefexecutiveofficer: 'CEO',
+        cfo: 'CFO',
+        chieffinancialofficer: 'CFO',
+        cto: 'CTO',
+        chieftechnologyofficer: 'CTO',
+        coo: 'COO',
+        chiefoperatingofficer: 'COO',
+        chiefoperationsofficer: 'COO',
+        cmo: 'CMO',
+        chiefmarketingofficer: 'CMO',
+        hr: 'HR_MANAGER',
+        hrmanager: 'HR_MANAGER',
+        humanresources: 'HR_MANAGER',
+        developer: 'DEVELOPER',
+        designer: 'DESIGNER',
+        teammember: 'TEAM_MEMBER',
+      };
+      const matchedRole = postAliasMap[compactPost];
+      if (matchedRole) {
+        const candidates = db
+          .prepare(
+            "SELECT * FROM staff_accounts WHERE upper(role_code) = ? AND status = 'active' ORDER BY seniority_rank ASC, created_at ASC"
+          )
+          .all(matchedRole) as unknown as StaffAccountRow[];
+        for (const candidate of candidates) {
+          if (verifyCandidatePassword(candidate)) {
+            user = candidate;
+            validPassword = true;
+            break;
+          }
+        }
+        if (!user && candidates.length > 0) {
+          user = candidates[0];
+        }
       }
     }
 
@@ -2316,11 +2542,44 @@ export function createAdminVaultRouter(): express.Router {
     const { token, expiresAt } = signSessionToken(user.id);
     const resolved = getEffectivePermissionsForUser(user);
 
+    // Automatic Check-In when employee signs in
+    const todayIso = nowIso.slice(0, 10);
+    const existingAtt = db
+      .prepare('SELECT * FROM attendance_logs WHERE staff_id = ? AND work_date = ?')
+      .get(user.id, todayIso) as Record<string, unknown> | undefined;
+
+    if (!existingAtt) {
+      const attId = `att_${crypto.randomUUID().slice(0, 10)}`;
+      db.prepare(
+        `INSERT INTO attendance_logs (id, staff_id, staff_name, staff_role, work_date, check_in_at, check_out_at, status, note, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, 'present', ?, ?)`
+      ).run(attId, user.id, user.full_name, resolved.role, todayIso, nowIso, 'Auto check-in on login', 'System (Auto)');
+    } else {
+      const nextNote =
+        String(existingAtt.note || '').trim() || 'Auto check-in on login';
+      db.prepare(
+        `UPDATE attendance_logs
+         SET check_out_at = NULL, status = 'present', note = ?, updated_by = ?
+         WHERE id = ?`
+      ).run(nextNote, 'System (Auto)', String(existingAtt.id));
+    }
+
+    const autoCheckInRecord = db
+      .prepare('SELECT * FROM attendance_logs WHERE staff_id = ? AND work_date = ?')
+      .get(user.id, todayIso);
+    bumpVaultRevision();
+    broadcastAdminEvent(
+      'attendance:updated',
+      autoCheckInRecord,
+      (c) => c.perms.has('attendance.view_all') || c.userId === user.id
+    );
+    broadcastAdminEvent('vault:changed', { reason: 'attendance_auto_login' });
+
     writeAudit(
       { id: user.id, name: user.full_name, role: resolved.role },
       'LOGIN_SUCCESS',
       'auth',
-      `${user.full_name} (${resolved.role}) signed in.`,
+      `${user.full_name} (${resolved.role}) signed in (auto check-in recorded).`,
       ip
     );
 
@@ -2330,6 +2589,7 @@ export function createAdminVaultRouter(): express.Router {
       user: toSafeStaff(user, resolved.perms.has('finance.view_full')),
       permissions: resolved.list,
       restrictions: resolved.restrictions,
+      todayAttendance: autoCheckInRecord,
     });
   });
 
@@ -2441,15 +2701,17 @@ export function createAdminVaultRouter(): express.Router {
 
     const id = `app_${crypto.randomUUID().slice(0, 12)}`;
     const now = new Date().toISOString();
+    const applicationNumber = generateApplicationNumber(now);
 
     db.prepare(
       `INSERT INTO job_applications (
-        id, full_name, phone, email, applying_position, skills_json, experience_level,
+        id, application_number, full_name, phone, email, applying_position, skills_json, experience_level,
         portfolio_url, resume_file_name, resume_stored_name, resume_mime, why_join,
         status, recommended_role, submitted_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
     ).run(
       id,
+      applicationNumber,
       fullName,
       phone,
       email,
@@ -2466,17 +2728,19 @@ export function createAdminVaultRouter(): express.Router {
       now
     );
 
+    bumpVaultRevision();
+
     pushNotification({
       targetRole: 'HR_MANAGER',
       title: 'New Team Application Received',
-      message: `${fullName} applied for ${applyingPosition} (${experienceLevel}). Awaiting HR review & CEO approval.`,
+      message: `${fullName} (${applicationNumber}) applied for ${applyingPosition} (${experienceLevel}). Awaiting HR review & CEO approval.`,
       severity: 'info',
       createdBy: 'Join Our Team',
     });
     pushNotification({
       targetRole: 'CEO',
       title: 'New Recruitment Application',
-      message: `${fullName} applied for ${applyingPosition}.`,
+      message: `${fullName} (${applicationNumber}) applied for ${applyingPosition}.`,
       severity: 'info',
       createdBy: 'Join Our Team',
     });
@@ -2485,7 +2749,7 @@ export function createAdminVaultRouter(): express.Router {
       { id: 'public_applicant', name: fullName, role: 'APPLICANT' },
       'APPLICATION_SUBMITTED',
       'recruitment',
-      `${fullName} (${email}) applied for ${applyingPosition}. No employee account created.`,
+      `${fullName} (${applicationNumber} · ${email}) applied for ${applyingPosition}. No employee account created.`,
       ip
     );
 
@@ -2507,9 +2771,127 @@ export function createAdminVaultRouter(): express.Router {
 
     res.status(201).json({
       id,
+      applicationNo: applicationNumber,
+      status: 'pending',
       submittedAt: now,
       message:
-        'Application received! Our leadership team will review your profile and reach out shortly.',
+        'Application received! Save your Application No to track your live hiring status anytime.',
+    });
+  });
+
+  // Public Live Application Status Tracker (Rate-limited, case-insensitive Application No, zero PII exposure)
+  router.get('/public/application-status', (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkPublicRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many status checks right now. Please wait a moment and try again.' });
+      return;
+    }
+
+    const rawNo = cleanStr(req.query?.applicationNo, 40).trim();
+    if (rawNo.length < 6) {
+      res.status(400).json({ error: 'Please enter a valid Application No (e.g. DS-APP-2026-XXXXXX).' });
+      return;
+    }
+
+    const upperNo = rawNo.toUpperCase();
+    const lowerId = rawNo.toLowerCase();
+
+    const row = db
+      .prepare(
+        `SELECT id, application_number, full_name, applying_position, experience_level,
+                status, interview_date, recommended_role, account_activated,
+                submitted_at, updated_at, approved_by_ceo_at
+         FROM job_applications
+         WHERE upper(trim(application_number)) = ? OR lower(trim(id)) = ?
+         LIMIT 1`
+      )
+      .get(upperNo, lowerId) as
+      | {
+          id: string;
+          application_number: string;
+          full_name: string;
+          applying_position: string;
+          experience_level: string;
+          status: 'pending' | 'under_review' | 'interview' | 'approved' | 'rejected';
+          interview_date: string;
+          recommended_role: string;
+          account_activated: number;
+          submitted_at: string;
+          updated_at: string;
+          approved_by_ceo_at: string | null;
+        }
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({
+        error: 'Application number not found. Double-check your Application No and try again.',
+      });
+      return;
+    }
+
+    // Mask last name so applicant recognizes their record without exposing full personal PII publicly
+    const nameParts = String(row.full_name || '').trim().split(/\s+/).filter(Boolean);
+    const maskedName =
+      nameParts.length > 1
+        ? `${nameParts[0]} ${nameParts[nameParts.length - 1][0].toUpperCase()}.`
+        : nameParts[0] || 'Applicant';
+
+    const statusMeta: Record<
+      string,
+      { label: string; step: number; message: string }
+    > = {
+      pending: {
+        label: 'Application Received',
+        step: 1,
+        message:
+          'Your application is safely stored on the DEVELOPERS STUDIO server and queued for HR & Leadership review.',
+      },
+      under_review: {
+        label: 'Under Leadership Review',
+        step: 2,
+        message:
+          'Our HR & Engineering leadership team is actively reviewing your profile, skills, and portfolio.',
+      },
+      interview: {
+        label: 'Interview Stage',
+        step: 3,
+        message: row.interview_date
+          ? `You have been shortlisted for an interview scheduled on ${row.interview_date}. Our team will connect with you on phone/WhatsApp.`
+          : 'You have been shortlisted for an interview! Our team will reach out shortly to finalize your interview slot.',
+      },
+      approved: {
+        label: row.account_activated ? 'Approved & Onboarded' : 'CEO Approved',
+        step: 4,
+        message: row.account_activated
+          ? 'Congratulations! Your CEO-approved role is active and your DEVELOPERS STUDIO team account has been activated.'
+          : 'Congratulations! Your application has been approved by the CEO. Watch for your private onboarding invite code from our leadership team.',
+      },
+      rejected: {
+        label: 'Not Selected This Cycle',
+        step: 4,
+        message:
+          'Thank you for applying to DEVELOPERS STUDIO. We are not moving forward for this slot right now, but you are welcome to apply again as new roles open.',
+      },
+    };
+
+    const meta = statusMeta[row.status] || statusMeta.pending;
+    const roleMeta = ROLE_META[normalizeRoleCode(row.recommended_role)];
+
+    res.json({
+      applicationNo: row.application_number || row.id,
+      applicantName: maskedName,
+      applyingPosition: row.applying_position,
+      experienceLevel: row.experience_level,
+      status: row.status,
+      statusLabel: meta.label,
+      statusMessage: meta.message,
+      stageStep: meta.step,
+      interviewDate: row.interview_date || '',
+      approvedRoleLabel: row.status === 'approved' ? roleMeta?.label || row.recommended_role : null,
+      accountActivated: Boolean(row.account_activated),
+      submittedAt: row.submitted_at,
+      updatedAt: row.updated_at,
+      approvedAt: row.approved_by_ceo_at || null,
     });
   });
 
@@ -2688,46 +3070,80 @@ export function createAdminVaultRouter(): express.Router {
   });
 
   router.post('/logout', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.execUser!;
+    const role = req.execRole!;
+    const nowIso = new Date().toISOString();
+    const todayIso = nowIso.slice(0, 10);
+
+    // Automatic Check-Out when employee signs out
+    const existingAtt = db
+      .prepare('SELECT * FROM attendance_logs WHERE staff_id = ? AND work_date = ?')
+      .get(user.id, todayIso) as Record<string, unknown> | undefined;
+
+    if (existingAtt) {
+      const prevNote = String(existingAtt.note || '').trim();
+      const nextNote = prevNote || 'Auto check-out on logout';
+      db.prepare(
+        `UPDATE attendance_logs
+         SET check_out_at = ?, note = ?, updated_by = ?
+         WHERE id = ?`
+      ).run(nowIso, nextNote, 'System (Auto)', String(existingAtt.id));
+    } else {
+      const attId = `att_${crypto.randomUUID().slice(0, 10)}`;
+      db.prepare(
+        `INSERT INTO attendance_logs (id, staff_id, staff_name, staff_role, work_date, check_in_at, check_out_at, status, note, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'present', ?, ?)`
+      ).run(attId, user.id, user.full_name, role, todayIso, nowIso, nowIso, 'Auto check-out on logout', 'System (Auto)');
+    }
+
+    const autoCheckOutRecord = db
+      .prepare('SELECT * FROM attendance_logs WHERE staff_id = ? AND work_date = ?')
+      .get(user.id, todayIso);
+    bumpVaultRevision();
+    broadcastAdminEvent(
+      'attendance:updated',
+      autoCheckOutRecord,
+      (c) => c.perms.has('attendance.view_all') || c.userId === user.id
+    );
+    broadcastAdminEvent('vault:changed', { reason: 'attendance_auto_logout' });
+
     if (req.execTokenJti) activeSessions.delete(req.execTokenJti);
     writeAudit(
-      { id: req.execUser!.id, name: req.execUser!.full_name, role: req.execRole! },
+      { id: user.id, name: user.full_name, role },
       'LOGOUT',
       'auth',
-      'Signed out securely.',
+      'Signed out securely (auto check-out recorded).',
       getClientIp(req)
     );
-    res.json({ ok: true });
+    res.json({ ok: true, todayAttendance: autoCheckOutRecord });
   });
 
   router.post('/change-password', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.execUser!;
     const role = req.execRole!;
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.slice(0, 128) : '';
-    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.slice(0, 128) : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim().slice(0, 128) : '';
 
-    if (getEnvPasscodeForRole(role) !== null) {
-      res.status(400).json({
-        error: `Password for ${role} is managed via server secret (${ENV_PASSCODE_KEYS[role]}). Update it in Settings -> Secrets.`,
-      });
-      return;
-    }
-    if (!verifyPasswordHash(currentPassword, user.password_hash)) {
+    if (!verifyStaffAccountPassword(user, currentPassword)) {
       res.status(401).json({ error: 'Current password is incorrect.' });
       return;
     }
-    if (newPassword.length < 8 || currentPassword === newPassword) {
+    if (newPassword.length < 8 || currentPassword.trim() === newPassword) {
       res.status(400).json({ error: 'New password must be at least 8 characters and different from current.' });
       return;
     }
 
+    const activeEnvPass = getEnvPasscodeForRole(role);
     db.prepare('UPDATE staff_accounts SET password_hash = ?, updated_at = ? WHERE id = ?').run(
-      hashPassword(newPassword),
+      hashPassword(newPassword, activeEnvPass),
       new Date().toISOString(),
       user.id
     );
     revokeUserSessions(user.id);
+    clearLoginRateLimitsForStaff(user.username, role);
     const nextSession = signSessionToken(user.id);
 
+    bumpVaultRevision();
     writeAudit(
       { id: user.id, name: user.full_name, role },
       'PASSWORD_CHANGED',
@@ -2735,7 +3151,134 @@ export function createAdminVaultRouter(): express.Router {
       `${user.full_name} rotated personal password.`,
       getClientIp(req)
     );
+    broadcastAdminEvent('vault:changed', { reason: 'password_changed' });
     res.json({ ok: true, token: nextSession.token, expiresAt: nextSession.expiresAt, message: 'Password updated!' });
+  });
+
+  // CEO & CTO Bulk Password Rotation (CTO is strictly blocked from changing CEO password)
+  router.post('/staff/bulk-reset-passwords', requireAuth, (req: AuthenticatedRequest, res) => {
+    const actor = req.execUser!;
+    const actorRole = req.execRole!;
+    if (actorRole !== 'CEO' && actorRole !== 'CTO') {
+      res.status(403).json({ error: 'Only the CEO or CTO can rotate team passwords.' });
+      return;
+    }
+
+    const rawUpdates = Array.isArray(req.body?.updates)
+      ? (req.body.updates as Array<{ staffId?: unknown; newPassword?: unknown }>)
+      : [];
+
+    if (rawUpdates.length === 0 || rawUpdates.length > 100) {
+      res.status(400).json({ error: 'Provide between 1 and 100 account password updates.' });
+      return;
+    }
+
+    const prepared: Array<{ target: StaffAccountRow; role: ExecutiveRoleCode; password: string }> = [];
+    const seenIds = new Set<string>();
+    const seenLeadershipPwds = new Set<string>();
+
+    for (const item of rawUpdates) {
+      const staffId = cleanStr(item?.staffId, 80);
+      const newPassword = typeof item?.newPassword === 'string' ? item.newPassword.trim().slice(0, 128) : '';
+      if (!staffId || !newPassword) continue;
+      if (seenIds.has(staffId)) continue;
+      seenIds.add(staffId);
+
+      if (newPassword.length < 8) {
+        res.status(400).json({ error: 'Every password must be at least 8 characters long.' });
+        return;
+      }
+
+      const target = db.prepare('SELECT * FROM staff_accounts WHERE id = ?').get(staffId) as
+        | StaffAccountRow
+        | undefined;
+      if (!target) {
+        res.status(404).json({ error: `Account "${staffId}" not found.` });
+        return;
+      }
+
+      const targetRole = normalizeRoleCode(target.role_code);
+      // STRICT CEO PROTECTION: CTO (and any non-CEO) can NEVER change the CEO's password
+      if (targetRole === 'CEO' && actorRole !== 'CEO') {
+        res.status(403).json({ error: 'Protected CEO account: Only the CEO can change the CEO password.' });
+        return;
+      }
+
+      if (LEADERSHIP_ROLES.includes(targetRole)) {
+        if (seenLeadershipPwds.has(newPassword)) {
+          res.status(400).json({ error: 'Each leadership executive must have a unique password.' });
+          return;
+        }
+        seenLeadershipPwds.add(newPassword);
+      }
+
+      prepared.push({ target, role: targetRole, password: newPassword });
+    }
+
+    if (prepared.length === 0) {
+      res.status(400).json({ error: 'Enter at least one new password (8+ characters) to update.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedSelf = false;
+    const updatedNames: string[] = [];
+
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const updateStmt = db.prepare('UPDATE staff_accounts SET password_hash = ?, updated_at = ? WHERE id = ?');
+      for (const entry of prepared) {
+        const activeEnvPass = getEnvPasscodeForRole(entry.role);
+        updateStmt.run(hashPassword(entry.password, activeEnvPass), nowIso, entry.target.id);
+        updatedNames.push(`${entry.target.full_name} (${entry.role})`);
+        if (entry.target.id === actor.id) {
+          updatedSelf = true;
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      console.error('Bulk password rotation error:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Failed to update passwords in server database.' });
+      return;
+    }
+
+    for (const entry of prepared) {
+      revokeUserSessions(entry.target.id);
+      clearLoginRateLimitsForStaff(entry.target.username, entry.role);
+      if (entry.target.id !== actor.id) {
+        disconnectUserSockets(entry.target.id);
+      }
+    }
+
+    let freshSession: { token: string; expiresAt: number } | null = null;
+    if (updatedSelf) {
+      freshSession = signSessionToken(actor.id);
+    }
+
+    bumpVaultRevision();
+    writeAudit(
+      { id: actor.id, name: actor.full_name, role: actorRole },
+      'BULK_PASSWORD_ROTATION',
+      'security',
+      `Rotated passwords for ${prepared.length} account(s): ${updatedNames.slice(0, 6).join(', ')}${
+        updatedNames.length > 6 ? ` +${updatedNames.length - 6} more` : ''
+      }.`,
+      getClientIp(req)
+    );
+    broadcastAdminEvent('vault:changed', { reason: 'bulk_password_rotation', count: prepared.length });
+
+    res.json({
+      ok: true,
+      updatedCount: prepared.length,
+      token: freshSession?.token,
+      expiresAt: freshSession?.expiresAt,
+      message: `Updated ${prepared.length} account password(s) permanently on server and queued Cloud Vault sync.`,
+    });
   });
 
   // --- OVERVIEW DASHBOARD (ROLE-SCOPED KPIs & CHART SERIES) ---
@@ -3057,6 +3600,12 @@ export function createAdminVaultRouter(): express.Router {
     const ctoCanEditTech =
       actorRole === 'CTO' && !targetIsLeadership && (targetRole === 'DEVELOPER' || targetRole === 'TEAM_MEMBER');
 
+    // STRICT CEO PROTECTION SHIELD: Nobody other than the CEO can edit or reset the CEO account
+    if (targetRole === 'CEO' && actorRole !== 'CEO') {
+      res.status(403).json({ error: 'Protected CEO account: Only the CEO can edit or reset the CEO profile or password.' });
+      return;
+    }
+
     // STRICT ANTI-SELF-ESCALATION: nobody can modify their own role or status!
     if (isSelf && req.body?.roleCode !== undefined && normalizeRoleCode(String(req.body.roleCode)) !== targetRole) {
       res.status(403).json({ error: 'Security violation blocked: Users cannot modify their own role or escalate permissions.' });
@@ -3115,7 +3664,7 @@ export function createAdminVaultRouter(): express.Router {
         res.status(400).json({ error: 'Reset password must be at least 8 characters.' });
         return;
       }
-      nextHash = hashPassword(rawNew);
+      nextHash = hashPassword(rawNew, getEnvPasscodeForRole(nextRole));
       pwdReset = true;
     }
 
@@ -3158,6 +3707,14 @@ export function createAdminVaultRouter(): express.Router {
 
     if (pwdReset || nextStatus === 'inactive' || nextRole !== targetRole) {
       revokeUserSessions(target.id);
+      clearLoginRateLimitsForStaff(target.username, nextRole);
+      if (target.id !== actor.id) {
+        disconnectUserSockets(target.id);
+      }
+    }
+
+    if (pwdReset || nextRole !== targetRole || nextStatus !== target.status) {
+      bumpVaultRevision();
     }
 
     writeAudit(
@@ -3170,6 +3727,9 @@ export function createAdminVaultRouter(): express.Router {
 
     const updated = db.prepare('SELECT * FROM staff_accounts WHERE id = ?').get(target.id) as unknown as StaffAccountRow;
     broadcastAdminEvent('staff:updated', toSafeStaff(updated, false), (c) => c.perms.has('staff.view'));
+    if (pwdReset) {
+      broadcastAdminEvent('vault:changed', { reason: 'staff_pwd_reset' });
+    }
     broadcastSiteEvent('site:team_updated', { team: getPublicLeadershipRoster() });
     res.json({ staff: toSafeStaff(updated, perms.has('finance.view_full') || isSelf) });
   });
@@ -3316,6 +3876,7 @@ export function createAdminVaultRouter(): express.Router {
            ceo_decision_note = ?, approved_by_ceo_at = ?, updated_at = ?
        WHERE id = ?`
     ).run(nextStatus, hrNotes, interviewDate, recommendedRole, ceoDecisionNote, approvedByCeoAt, now, id);
+    bumpVaultRevision();
 
     if (nextStatus === 'approved') {
       pushNotification({
@@ -3448,6 +4009,10 @@ export function createAdminVaultRouter(): express.Router {
     const id = `proj_${crypto.randomUUID().slice(0, 10)}`;
     const now = new Date().toISOString();
     const leadId = cleanStr(req.body?.leadId, 80);
+    if (req.execRole !== 'CEO' && isStaffIdCeo(leadId)) {
+      res.status(403).json({ error: 'Protected CEO account: Only the CEO can assign the CEO as project lead.' });
+      return;
+    }
     const leadRow = leadId ? (db.prepare('SELECT full_name FROM staff_accounts WHERE id = ?').get(leadId) as { full_name: string } | undefined) : undefined;
     const assignedIds = cleanStringArray(req.body?.assignedIds, 30, 80);
 
@@ -3498,6 +4063,13 @@ export function createAdminVaultRouter(): express.Router {
       res.status(404).json({ error: 'Project not found.' });
       return;
     }
+    if (
+      req.execRole !== 'CEO' &&
+      (isCeoCreatedRecord(existing.created_by) || isStaffIdCeo(String(existing.lead_id || '')))
+    ) {
+      res.status(403).json({ error: 'Protected CEO project: Only the CEO can edit projects created or led by the CEO.' });
+      return;
+    }
     const name = req.body?.name !== undefined ? cleanStr(req.body.name, 120) || String(existing.name) : String(existing.name);
     const category = req.body?.category !== undefined ? cleanStr(req.body.category, 60) || String(existing.category) : String(existing.category);
     const department = req.body?.department !== undefined ? cleanStr(req.body.department, 80) || String(existing.department) : String(existing.department);
@@ -3514,7 +4086,12 @@ export function createAdminVaultRouter(): express.Router {
     let leadId = String(existing.lead_id || '');
     let leadName = String(existing.lead_name || '');
     if (req.body?.leadId !== undefined) {
-      leadId = cleanStr(req.body.leadId, 80);
+      const requestedLeadId = cleanStr(req.body.leadId, 80);
+      if (req.execRole !== 'CEO' && isStaffIdCeo(requestedLeadId)) {
+        res.status(403).json({ error: 'Protected CEO account: Only the CEO can assign the CEO as project lead.' });
+        return;
+      }
+      leadId = requestedLeadId;
       const leadRow = leadId
         ? (db.prepare('SELECT full_name FROM staff_accounts WHERE id = ?').get(leadId) as { full_name: string } | undefined)
         : undefined;
@@ -3559,9 +4136,18 @@ export function createAdminVaultRouter(): express.Router {
 
   router.delete('/projects/:id', requireAuth, requireAnyPermission('projects.manage'), (req: AuthenticatedRequest, res) => {
     const id = cleanStr(req.params.id, 80);
-    const existing = db.prepare('SELECT name FROM projects WHERE id = ?').get(id) as { name: string } | undefined;
+    const existing = db.prepare('SELECT name, created_by, lead_id FROM projects WHERE id = ?').get(id) as
+      | { name: string; created_by: string; lead_id: string }
+      | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    if (
+      req.execRole !== 'CEO' &&
+      (isCeoCreatedRecord(existing.created_by) || isStaffIdCeo(String(existing.lead_id || '')))
+    ) {
+      res.status(403).json({ error: 'Protected CEO project: Only the CEO can delete projects created or led by the CEO.' });
       return;
     }
     db.prepare('DELETE FROM projects WHERE id = ?').run(id);
@@ -3599,6 +4185,10 @@ export function createAdminVaultRouter(): express.Router {
           | { full_name: string; role_code: string }
           | undefined)
       : undefined;
+    if (req.execRole !== 'CEO' && assignee && normalizeRoleCode(assignee.role_code) === 'CEO') {
+      res.status(403).json({ error: 'Protected CEO account: Only the CEO can assign tasks to the CEO.' });
+      return;
+    }
     const projectId = cleanStr(req.body?.projectId, 80);
     const project = projectId
       ? (db.prepare('SELECT name FROM projects WHERE id = ?').get(projectId) as { name: string } | undefined)
@@ -3652,8 +4242,26 @@ export function createAdminVaultRouter(): express.Router {
       res.status(404).json({ error: 'Task not found.' });
       return;
     }
+    const isCeoActor = req.execRole === 'CEO';
+    const isAssignedToCeo =
+      String(existing.assignee_role || '').toUpperCase() === 'CEO' ||
+      isStaffIdCeo(String(existing.assignee_id || ''));
+    const isCreatedByCeo = isCeoCreatedRecord(existing.created_by);
+    const isAssignee = String(existing.assignee_id) === req.execUser!.id;
+
+    // Strict CEO Protection Shield: Nobody other than CEO can edit tasks assigned to the CEO
+    if (!isCeoActor && isAssignedToCeo) {
+      res.status(403).json({ error: 'Protected CEO task: Only the CEO can edit tasks assigned to the CEO.' });
+      return;
+    }
+
+    // Tasks created by CEO: assignees may update only status; nobody else may edit details
     const isManager = req.execPerms!.has('tasks.manage');
-    if (!isManager && String(existing.assignee_id) !== req.execUser!.id) {
+    if (!isCeoActor && isCreatedByCeo && !isAssignee) {
+      res.status(403).json({ error: 'Protected CEO task: Only the CEO can edit tasks created by the CEO.' });
+      return;
+    }
+    if (!isManager && !isAssignee) {
       res.status(403).json({ error: 'You can only update status on tasks assigned to you.' });
       return;
     }
@@ -3671,14 +4279,20 @@ export function createAdminVaultRouter(): express.Router {
     let assigneeName = String(existing.assignee_name || 'Unassigned');
     let assigneeRole = String(existing.assignee_role || '');
 
-    if (isManager) {
+    const canEditTaskDetails = isManager && (isCeoActor || !isCreatedByCeo);
+    if (canEditTaskDetails) {
       if (req.body?.title !== undefined) title = cleanStr(req.body.title, 140) || title;
       if (req.body?.description !== undefined) description = cleanStr(req.body.description, 800);
       if (req.body?.priority !== undefined) priority = cleanStr(req.body.priority, 20) || priority;
       if (req.body?.taskType !== undefined) taskType = cleanStr(req.body.taskType, 40) || taskType;
       if (req.body?.dueDate !== undefined) dueDate = cleanStr(req.body.dueDate, 20);
       if (req.body?.assigneeId !== undefined) {
-        assigneeId = cleanStr(req.body.assigneeId, 80);
+        const nextAssigneeId = cleanStr(req.body.assigneeId, 80);
+        if (!isCeoActor && isStaffIdCeo(nextAssigneeId)) {
+          res.status(403).json({ error: 'Protected CEO account: Only the CEO can assign tasks to the CEO.' });
+          return;
+        }
+        assigneeId = nextAssigneeId;
         if (!assigneeId) {
           assigneeName = 'Unassigned';
           assigneeRole = '';
@@ -3712,9 +4326,20 @@ export function createAdminVaultRouter(): express.Router {
 
   router.delete('/tasks/:id', requireAuth, requireAnyPermission('tasks.manage'), (req: AuthenticatedRequest, res) => {
     const id = cleanStr(req.params.id, 80);
-    const existing = db.prepare('SELECT title FROM tasks WHERE id = ?').get(id) as { title: string } | undefined;
+    const existing = db.prepare('SELECT title, assignee_id, assignee_role, created_by FROM tasks WHERE id = ?').get(id) as
+      | { title: string; assignee_id: string; assignee_role: string; created_by: string }
+      | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    if (
+      req.execRole !== 'CEO' &&
+      (String(existing.assignee_role || '').toUpperCase() === 'CEO' ||
+        isStaffIdCeo(String(existing.assignee_id || '')) ||
+        isCeoCreatedRecord(existing.created_by))
+    ) {
+      res.status(403).json({ error: 'Protected CEO task: Only the CEO can delete tasks created by or assigned to the CEO.' });
       return;
     }
     db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
@@ -4293,8 +4918,8 @@ export function createAdminVaultRouter(): express.Router {
   // --- ATTENDANCE ---
   router.get('/attendance', requireAuth, requireAnyPermission('attendance.view_all', 'attendance.self'), (req: AuthenticatedRequest, res) => {
     const rows = req.execPerms!.has('attendance.view_all')
-      ? db.prepare('SELECT * FROM attendance_logs ORDER BY work_date DESC, check_in_at DESC LIMIT 200').all()
-      : db.prepare('SELECT * FROM attendance_logs WHERE staff_id = ? ORDER BY work_date DESC LIMIT 60').all(req.execUser!.id);
+      ? db.prepare('SELECT * FROM attendance_logs ORDER BY work_date DESC, check_in_at DESC LIMIT 500').all()
+      : db.prepare('SELECT * FROM attendance_logs WHERE staff_id = ? ORDER BY work_date DESC LIMIT 90').all(req.execUser!.id);
     res.json({ logs: rows });
   });
 
@@ -4324,7 +4949,7 @@ export function createAdminVaultRouter(): express.Router {
         String(existing.id)
       );
     } else {
-      db.prepare("UPDATE attendance_logs SET status = 'present', note = ?, updated_by = ? WHERE id = ?").run(
+      db.prepare("UPDATE attendance_logs SET check_out_at = NULL, status = 'present', note = ?, updated_by = ? WHERE id = ?").run(
         note || String(existing.note || ''),
         user.full_name,
         String(existing.id)
@@ -4332,11 +4957,13 @@ export function createAdminVaultRouter(): express.Router {
     }
 
     const record = db.prepare('SELECT * FROM attendance_logs WHERE staff_id = ? AND work_date = ?').get(user.id, today);
+    bumpVaultRevision();
     broadcastAdminEvent(
       'attendance:updated',
       record,
       (c) => c.perms.has('attendance.view_all') || c.userId === user.id
     );
+    broadcastAdminEvent('vault:changed', { reason: 'attendance_manual' });
     res.json({ record });
   });
 

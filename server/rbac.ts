@@ -86,7 +86,7 @@ export const ROLE_META: Record<
     rank: 2,
     department: 'Engineering & Architecture',
     isLeadership: true,
-    summary: 'Technical management, engineering projects/tasks, tech team skills, and technical inquiries.',
+    summary: 'Full operational & technical authority (projects, tasks, team management, recruitment, marketing, attendance, website CMS, and non-CEO password resets). Strictly locked from editing CEO account, CEO password, or CEO-owned items.',
   },
   CFO: {
     label: 'Chief Financial Officer',
@@ -214,6 +214,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<ExecutiveRoleCode, PermissionKey[]
   ],
   CTO: [
     'staff.view',
+    'staff.manage_non_leadership',
     'staff.edit_tech_skills',
     'projects.view_all',
     'projects.view_assigned',
@@ -222,13 +223,22 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<ExecutiveRoleCode, PermissionKey[]
     'tasks.view_assigned',
     'tasks.manage',
     'tasks.update_own',
+    'recruitment.view',
+    'recruitment.review',
+    'recruitment.invite',
     'departments.view',
+    'departments.manage',
+    'marketing.view',
+    'marketing.manage',
     'attendance.view_all',
+    'attendance.manage',
     'attendance.self',
     'inquiries.view_all',
+    'inquiries.triage',
     'students.view',
     'students.manage',
     'notifications.view',
+    'notifications.broadcast',
     'audit.view',
   ],
   CFO: [
@@ -398,6 +408,7 @@ export function resolveEffectivePermissions(
 export function buildRestrictionsList(role: ExecutiveRoleCode, perms: Set<PermissionKey>): string[] {
   if (role === 'CEO') return [];
   const list: string[] = [
+    'Protected CEO Shield: Cannot edit the CEO profile, reset the CEO password, or edit/delete tasks, projects, or files owned by the CEO',
     'Cannot modify your own role, escalate permissions, or appoint/remove leadership (CEO only)',
   ];
   if (!perms.has('recruitment.ceo_approve')) {

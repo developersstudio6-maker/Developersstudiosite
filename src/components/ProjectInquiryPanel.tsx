@@ -11,10 +11,16 @@ import {
   Mail,
   Briefcase,
   UserPlus,
+  Copy,
+  Check,
+  Search,
+  RefreshCw,
+  Calendar,
+  Clock,
 } from 'lucide-react';
 import { STUDIO_CONTACT } from '../data/studioData';
 import type { BudgetRange, ServiceType } from '../lib/firebase';
-import { adminApi } from '../lib/adminApi';
+import { adminApi, type PublicApplicationStatus } from '../lib/adminApi';
 import { siteApi } from '../lib/siteApi';
 
 export type InquiryPanelTab = 'project' | 'join';
@@ -378,6 +384,7 @@ export const JoinTeamInquiryForm: React.FC<{
   onToast: (msg: string, tone?: 'success' | 'error') => void;
   idPrefix?: string;
 }> = ({ user, compact = false, onToast, idPrefix = 'join' }) => {
+  const [mode, setMode] = useState<'apply' | 'track'>('apply');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -388,7 +395,32 @@ export const JoinTeamInquiryForm: React.FC<{
   const [whyJoin, setWhyJoin] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const [submittedInfo, setSubmittedInfo] = useState<{
+    id: string;
+    applicationNo: string;
+    submittedAt: string;
+    position: string;
+  } | null>(null);
+  const [copiedAppNo, setCopiedAppNo] = useState(false);
+
+  // Live Application Status Tracker state
+  const [savedAppNo, setSavedAppNo] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('ds_last_application_no') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [trackInput, setTrackInput] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('ds_last_application_no') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [tracking, setTracking] = useState(false);
+  const [trackError, setTrackError] = useState<string | null>(null);
+  const [trackedStatus, setTrackedStatus] = useState<PublicApplicationStatus | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -397,16 +429,59 @@ export const JoinTeamInquiryForm: React.FC<{
     }
   }, [user, fullName, email]);
 
-  const buildJoinWhatsAppLink = () => {
+  const buildJoinWhatsAppLink = (appNo?: string) => {
     const lines = [
       `Hello DEVELOPERS STUDIO! I applied to Join Your Team.`,
+      appNo ? `Application No: ${appNo}` : '',
       fullName ? `Name: ${fullName}` : '',
-      `Role: ${applyingPosition}`,
+      `Role: ${submittedInfo?.position || applyingPosition}`,
       `Experience: ${experienceLevel}`,
       skillsText ? `Skills: ${skillsText}` : '',
       portfolioUrl ? `Portfolio: ${portfolioUrl}` : '',
     ].filter(Boolean);
     return `${STUDIO_CONTACT.whatsappBase}?text=${encodeURIComponent(lines.join('\n'))}`;
+  };
+
+  const handleCopyAppNo = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedAppNo(true);
+      onToast(`Copied Application No: ${code}`);
+      window.setTimeout(() => setCopiedAppNo(false), 2200);
+    } catch {
+      onToast(`Application No: ${code}`);
+    }
+  };
+
+  const lookupStatus = async (rawCode: string) => {
+    const cleaned = rawCode.trim();
+    if (cleaned.length < 6) {
+      setTrackError('Enter your Application No (e.g. DS-APP-2026-XXXXXX).');
+      return;
+    }
+    setTracking(true);
+    setTrackError(null);
+    try {
+      const data = await adminApi.trackPublicApplication(cleaned);
+      setTrackedStatus(data);
+      setTrackInput(data.applicationNo);
+      setSavedAppNo(data.applicationNo);
+      try {
+        window.localStorage.setItem('ds_last_application_no', data.applicationNo);
+      } catch {
+        // ignore storage errors
+      }
+    } catch (err) {
+      setTrackedStatus(null);
+      setTrackError(err instanceof Error ? err.message : 'Unable to fetch application status.');
+    } finally {
+      setTracking(false);
+    }
+  };
+
+  const handleTrackSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await lookupStatus(trackInput);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -447,11 +522,24 @@ export const JoinTeamInquiryForm: React.FC<{
         portfolioUrl: portfolioUrl.trim() || undefined,
         whyJoin: whyJoin.trim(),
       });
-      setSubmittedId(res.id);
+      const issuedNo = res.applicationNo || res.id;
+      setSubmittedInfo({
+        id: res.id,
+        applicationNo: issuedNo,
+        submittedAt: res.submittedAt,
+        position: applyingPosition,
+      });
+      setSavedAppNo(issuedNo);
+      setTrackInput(issuedNo);
+      try {
+        window.localStorage.setItem('ds_last_application_no', issuedNo);
+      } catch {
+        // ignore storage errors
+      }
       setWhyJoin('');
       setSkillsText('');
       setPortfolioUrl('');
-      onToast('Application sent live to the DEVELOPERS STUDIO Leadership Desk!');
+      onToast(`Application saved! Your Application No is ${issuedNo}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to submit application right now.';
       setError(msg);
@@ -461,32 +549,286 @@ export const JoinTeamInquiryForm: React.FC<{
     }
   };
 
-  if (submittedId) {
+  const renderModeSwitcher = () => (
+    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F8F7F5] border border-neutral-200 mb-3">
+      <button
+        type="button"
+        onClick={() => setMode('apply')}
+        className={`inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+          mode === 'apply'
+            ? 'bg-[#111111] text-white'
+            : 'text-[#525252] hover:text-[#111111]'
+        }`}
+      >
+        <UserPlus className="w-3.5 h-3.5 shrink-0" />
+        <span>Apply Now</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setMode('track');
+          if (!trackedStatus && trackInput.trim().length >= 6) {
+            void lookupStatus(trackInput);
+          }
+        }}
+        className={`inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+          mode === 'track'
+            ? 'bg-[#D65F24] text-white'
+            : 'text-[#525252] hover:text-[#111111]'
+        }`}
+      >
+        <Search className="w-3.5 h-3.5 shrink-0" />
+        <span>Track Status</span>
+      </button>
+    </div>
+  );
+
+  if (mode === 'track') {
+    const steps = [
+      { step: 1, label: 'Received' },
+      { step: 2, label: 'Review' },
+      { step: 3, label: 'Interview' },
+      {
+        step: 4,
+        label: trackedStatus?.status === 'rejected' ? 'Closed' : 'Approved',
+      },
+    ];
+
+    const badgeStyle =
+      trackedStatus?.status === 'approved'
+        ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+        : trackedStatus?.status === 'rejected'
+        ? 'bg-red-100 text-red-700 border-red-200'
+        : trackedStatus?.status === 'interview'
+        ? 'bg-blue-100 text-blue-800 border-blue-200'
+        : 'bg-amber-100 text-amber-800 border-amber-200';
+
     return (
-      <div className="py-5 text-center">
-        <div className="w-12 h-12 rounded-2xl bg-[#00B050]/12 text-[#00B050] flex items-center justify-center mx-auto mb-3">
+      <div className="space-y-3.5">
+        {renderModeSwitcher()}
+
+        <div className="pb-2 border-b border-neutral-100">
+          <h2 className="font-serif text-lg sm:text-xl font-bold text-[#111111]">
+            Track <span className="italic text-[#D65F24]">Application</span> Status
+          </h2>
+          <p className="text-[11px] sm:text-xs text-[#777777] mt-0.5">
+            Enter your server-issued Application No to view live HR &amp; CEO review progress.
+          </p>
+        </div>
+
+        <form onSubmit={handleTrackSubmit} className="space-y-2.5" noValidate>
+          <div>
+            <label htmlFor={`${idPrefix}-track-no`} className="block text-[11px] font-semibold text-[#171717] mb-1">
+              Application Number *
+            </label>
+            <div className="flex gap-2">
+              <input
+                id={`${idPrefix}-track-no`}
+                type="text"
+                maxLength={40}
+                spellCheck={false}
+                value={trackInput}
+                onChange={(e) => setTrackInput(e.target.value)}
+                placeholder="DS-APP-2026-XXXXXX"
+                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[#F8F7F5] border border-neutral-300 focus:bg-white focus:border-[#D65F24] focus:outline-none font-mono text-xs sm:text-sm uppercase"
+              />
+              <button
+                type="submit"
+                disabled={tracking}
+                className="h-10 px-4 rounded-xl bg-[#111111] hover:bg-[#D65F24] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                {tracking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                <span>{tracking ? 'Checking...' : 'Check'}</span>
+              </button>
+            </div>
+            {savedAppNo && trackInput.trim().toUpperCase() !== savedAppNo.toUpperCase() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTrackInput(savedAppNo);
+                  void lookupStatus(savedAppNo);
+                }}
+                className="mt-1.5 text-[11px] font-mono text-[#D65F24] hover:underline cursor-pointer"
+              >
+                Use your last Application No: {savedAppNo}
+              </button>
+            )}
+          </div>
+        </form>
+
+        {trackError && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{trackError}</span>
+          </div>
+        )}
+
+        {trackedStatus && (
+          <div className="rounded-2xl border border-neutral-200 bg-[#F8F7F5] p-4 space-y-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono text-xs font-bold text-[#D65F24] tracking-wide">
+                  {trackedStatus.applicationNo}
+                </div>
+                <div className="font-serif text-base font-bold text-[#111111] mt-0.5">
+                  {trackedStatus.applicantName}
+                </div>
+                <div className="text-[11px] text-neutral-600">
+                  {trackedStatus.applyingPosition} · {trackedStatus.experienceLevel}
+                </div>
+              </div>
+              <span className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${badgeStyle}`}>
+                {trackedStatus.statusLabel}
+              </span>
+            </div>
+
+            {/* 4-Stage Progress Bar */}
+            <div className="grid grid-cols-4 gap-1.5 pt-1">
+              {steps.map((s) => {
+                const isDone = trackedStatus.stageStep >= s.step;
+                const isRejectedFinal = trackedStatus.status === 'rejected' && s.step === 4;
+                return (
+                  <div key={s.step} className="space-y-1">
+                    <div
+                      className={`h-1.5 rounded-full transition-colors ${
+                        isRejectedFinal
+                          ? 'bg-red-500'
+                          : isDone
+                          ? trackedStatus.status === 'approved'
+                            ? 'bg-[#00B050]'
+                            : 'bg-[#D65F24]'
+                          : 'bg-neutral-300'
+                      }`}
+                    />
+                    <div
+                      className={`text-[10px] font-semibold text-center ${
+                        isDone ? 'text-[#111111]' : 'text-neutral-400'
+                      }`}
+                    >
+                      {s.label}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <p className="text-xs text-[#3F3F46] leading-relaxed bg-white rounded-xl border border-neutral-200 p-3">
+              {trackedStatus.statusMessage}
+            </p>
+
+            {trackedStatus.interviewDate && (
+              <div className="flex items-center gap-2 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-900">
+                <Calendar className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>
+                  Interview Date: <strong className="font-mono">{trackedStatus.interviewDate}</strong>
+                </span>
+              </div>
+            )}
+
+            {trackedStatus.approvedRoleLabel && (
+              <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  CEO Approved Role: <strong>{trackedStatus.approvedRoleLabel}</strong>
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[10px] text-neutral-500">
+              <span className="inline-flex items-center gap-1 font-mono">
+                <Clock className="w-3 h-3" />
+                Updated {new Date(trackedStatus.updatedAt).toLocaleString('en-IN', {
+                  day: '2-digit',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+              <button
+                type="button"
+                disabled={tracking}
+                onClick={() => void lookupStatus(trackedStatus.applicationNo)}
+                className="inline-flex items-center gap-1 font-bold text-[#111111] hover:text-[#D65F24] cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${tracking ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (submittedInfo) {
+    return (
+      <div className="py-3 text-center space-y-4">
+        {renderModeSwitcher()}
+        <div className="w-12 h-12 rounded-2xl bg-[#00B050]/12 text-[#00B050] flex items-center justify-center mx-auto">
           <CheckCircle2 className="w-6 h-6" />
         </div>
-        <h3 className="font-serif text-2xl font-bold text-[#111111]">Application Sent!</h3>
-        <p className="mt-2 text-xs sm:text-sm text-[#525252] leading-relaxed">
-          Your profile is now live on the DEVELOPERS STUDIO Recruitment Desk for review &amp; CEO approval.
-        </p>
-        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+        <div>
+          <h3 className="font-serif text-2xl font-bold text-[#111111]">Application Saved!</h3>
+          <p className="mt-1.5 text-xs sm:text-sm text-[#525252] leading-relaxed">
+            Your application is live on the DEVELOPERS STUDIO server. Save your Application No to check your status anytime.
+          </p>
+        </div>
+
+        <div className="rounded-2xl bg-[#111111] text-white p-4 text-left space-y-2.5 border border-neutral-800">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+              Your Application No
+            </span>
+            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold uppercase">
+              Pending Review
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-lg sm:text-xl font-bold tracking-wider text-[#F4A261] select-all">
+              {submittedInfo.applicationNo}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleCopyAppNo(submittedInfo.applicationNo)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-[#D65F24] text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
+            >
+              {copiedAppNo ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedAppNo ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
+          <div className="text-[11px] text-neutral-400">
+            Role: <strong className="text-neutral-200">{submittedInfo.position}</strong>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('track');
+              setTrackInput(submittedInfo.applicationNo);
+              void lookupStatus(submittedInfo.applicationNo);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#D65F24] hover:bg-[#B94E1A] text-white text-xs font-semibold cursor-pointer"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>Track Live Status</span>
+          </button>
           <a
-            href={buildJoinWhatsAppLink()}
+            href={buildJoinWhatsAppLink(submittedInfo.applicationNo)}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#00B050] hover:bg-[#009944] text-white text-xs font-semibold"
           >
             <MessageCircle className="w-3.5 h-3.5" />
-            Share Portfolio on WhatsApp
+            <span>WhatsApp</span>
           </a>
           <button
             type="button"
-            onClick={() => setSubmittedId(null)}
+            onClick={() => setSubmittedInfo(null)}
             className="px-3.5 py-2.5 rounded-xl border border-neutral-200 text-xs font-semibold text-[#171717] cursor-pointer"
           >
-            Apply Again
+            New Application
           </button>
         </div>
       </div>
@@ -495,6 +837,7 @@ export const JoinTeamInquiryForm: React.FC<{
 
   return (
     <form onSubmit={handleSubmit} className={compact ? 'space-y-2.5' : 'space-y-3.5'} noValidate>
+      {renderModeSwitcher()}
       <div className="pb-2 border-b border-neutral-100">
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-serif text-lg sm:text-xl font-bold text-[#111111]">
@@ -506,7 +849,7 @@ export const JoinTeamInquiryForm: React.FC<{
           </span>
         </div>
         <p className="text-[11px] sm:text-xs text-[#777777] mt-0.5">
-          Developers, designers, 3D builders &amp; interns — reviewed directly by leadership.
+          Instant server Application No issued on submit so you can track HR &amp; CEO status live.
         </p>
       </div>
 

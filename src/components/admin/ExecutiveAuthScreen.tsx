@@ -258,7 +258,7 @@ export const ExecutiveAuthScreen: React.FC<ExecutiveAuthScreenProps> = ({
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
                 <label htmlFor="exec-username" className="block text-xs font-semibold text-neutral-300 mb-1.5">
-                  Username
+                  Username or Post
                 </label>
                 <div className="relative">
                   <UserCheck className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -266,14 +266,18 @@ export const ExecutiveAuthScreen: React.FC<ExecutiveAuthScreenProps> = ({
                     id="exec-username"
                     type="text"
                     autoComplete="username"
+                    spellCheck={false}
                     autoFocus
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Enter username"
+                    placeholder="e.g. CEO, ceo, CFO, CTO, HR"
                     required
                     className="w-full h-11 pl-10 pr-4 rounded-xl bg-neutral-900 border border-neutral-700 focus:border-[#D65F24] focus:outline-none text-sm text-white"
                   />
                 </div>
+                <p className="mt-1 text-[11px] text-neutral-500">
+                  Capital or small letters both work for username/post (password is case-sensitive).
+                </p>
               </div>
 
               <div>

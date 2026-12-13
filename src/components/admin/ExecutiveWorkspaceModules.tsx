@@ -56,7 +56,12 @@ import {
 } from '../../lib/adminApi';
 
 function formatInr(amount: number): string {
-  return `₹${Math.round(amount || 0).toLocaleString('en-IN')}`;
+  const safe = Number(amount) || 0;
+  const hasFraction = Math.abs(safe - Math.round(safe)) > 0.001;
+  return `₹${safe.toLocaleString('en-IN', {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 function formatShortTime(iso: string | null | undefined): string {
@@ -103,6 +108,7 @@ export type WorkspaceNavId =
   | 'overview'
   | 'projects'
   | 'inquiries'
+  | 'media'
   | 'finance'
   | 'marketing'
   | 'students'
@@ -210,7 +216,7 @@ export const ExecutiveOverviewModule: React.FC<{
             {role === 'CFO' &&
               'Financial command center: manage real-world GST ledgers, investments, payouts, executive finance notes, and student fees.'}
             {role === 'CTO' &&
-              'Engineering & architecture command: track sprint projects, assign technical tasks, update team skills, and review audit logs.'}
+              'Full technical & operational command: assign work, manage team members, projects, recruitment, marketing, attendance, website CMS, and team password resets (CEO account & CEO-owned items stay strictly protected).'}
             {role === 'COO' &&
               'Operations & delivery command: coordinate departments, client inquiries, project milestones, students, and daily attendance.'}
             {role === 'CMO' &&
@@ -1134,11 +1140,13 @@ export const ProjectsTasksModule: React.FC<{
               className="px-3.5 py-2.5 rounded-xl bg-[#F8F7F5] border border-neutral-200 text-xs"
             >
               <option value="">Unassigned</option>
-              {staff.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.fullName} ({m.roleCode})
-                </option>
-              ))}
+              {staff
+                .filter((m) => session.user.roleCode === 'CEO' || m.roleCode !== 'CEO')
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.fullName} ({m.roleCode})
+                  </option>
+                ))}
             </select>
             <select
               value={tType}
@@ -2085,19 +2093,173 @@ export const MarketingGrowthModule: React.FC<{
 export const AttendanceOperationsModule: React.FC<{
   session: ExecutiveSession;
   logs: AttendanceRecord[];
+  staff: SafeStaffAccount[];
   onRecordUpsert: (rec: AttendanceRecord) => void;
   onToast: (msg: string, tone?: 'success' | 'error') => void;
-}> = ({ session, logs, onRecordUpsert, onToast }) => {
+}> = ({ session, logs, staff, onRecordUpsert, onToast }) => {
   const today = new Date().toISOString().slice(0, 10);
+  const canViewAll = hasPerm(session.permissions, 'attendance.view_all');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [dateFilter, setDateFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [chartDays, setChartDays] = useState<14 | 30>(14);
+  const [selectedDay, setSelectedDay] = useState<string>(today);
+
+  const activeStaff = useMemo(() => {
+    const active = staff.filter((s) => s.status === 'active');
+    if (active.length > 0) return active;
+    return [session.user];
+  }, [staff, session.user]);
 
   const myToday = useMemo(
     () => logs.find((l) => l.staff_id === session.user.id && l.work_date === today),
     [logs, session.user.id, today]
   );
+
+  // Build lookup: work_date -> staff_id -> AttendanceRecord
+  const logsByDateAndStaff = useMemo(() => {
+    const map = new Map<string, Map<string, AttendanceRecord>>();
+    for (const l of logs) {
+      if (!map.has(l.work_date)) map.set(l.work_date, new Map());
+      map.get(l.work_date)!.set(l.staff_id, l);
+    }
+    return map;
+  }, [logs]);
+
+  // Daily chart points for the last 14 or 30 calendar days
+  const dailySeries = useMemo(() => {
+    const denominator = canViewAll ? Math.max(1, activeStaff.length) : 1;
+    const points: Array<{
+      date: string;
+      shortLabel: string;
+      weekday: string;
+      presentCount: number;
+      totalCount: number;
+      percent: number;
+      dayLogs: AttendanceRecord[];
+    }> = [];
+
+    const base = new Date(`${today}T00:00:00.000Z`);
+    for (let offset = chartDays - 1; offset >= 0; offset--) {
+      const d = new Date(base.getTime() - offset * 86400000);
+      const iso = d.toISOString().slice(0, 10);
+      const dayMap = logsByDateAndStaff.get(iso);
+      const dayLogs = dayMap ? Array.from(dayMap.values()) : [];
+      const presentCount = canViewAll
+        ? dayLogs.filter((l) => l.status !== 'absent').length
+        : dayMap?.has(session.user.id)
+        ? 1
+        : 0;
+      const percent = Math.min(100, Math.round((presentCount / denominator) * 100));
+      points.push({
+        date: iso,
+        shortLabel: d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' }),
+        weekday: d.toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' }),
+        presentCount,
+        totalCount: denominator,
+        percent,
+        dayLogs,
+      });
+    }
+    return points;
+  }, [today, chartDays, logsByDateAndStaff, activeStaff.length, canViewAll, session.user.id]);
+
+  // Active tracked working days within the chart window (days with any check-in + today)
+  const trackedDaysInWindow = useMemo(() => {
+    const days = dailySeries.filter((p) => p.presentCount > 0 || p.date === today);
+    return Math.max(1, days.length);
+  }, [dailySeries, today]);
+
+  // Today's live breakdown
+  const todayStats = useMemo(() => {
+    const todayMap = logsByDateAndStaff.get(today) || new Map<string, AttendanceRecord>();
+    const roster = (canViewAll ? activeStaff : [session.user]).map((member) => {
+      const rec = todayMap.get(member.id) || null;
+      let state: 'working' | 'checked_out' | 'absent' = 'absent';
+      if (rec && rec.check_in_at) {
+        state = rec.check_out_at ? 'checked_out' : 'working';
+      }
+      return { member, record: rec, state };
+    });
+
+    roster.sort((a, b) => {
+      const order = { working: 0, checked_out: 1, absent: 2 };
+      if (order[a.state] !== order[b.state]) return order[a.state] - order[b.state];
+      return a.member.seniorityRank - b.member.seniorityRank;
+    });
+
+    const workingCount = roster.filter((r) => r.state === 'working').length;
+    const checkedOutCount = roster.filter((r) => r.state === 'checked_out').length;
+    const presentCount = workingCount + checkedOutCount;
+    const absentCount = roster.filter((r) => r.state === 'absent').length;
+    const total = Math.max(1, roster.length);
+    const percent = Math.round((presentCount / total) * 100);
+
+    return { roster, workingCount, checkedOutCount, presentCount, absentCount, total, percent };
+  }, [logsByDateAndStaff, today, activeStaff, canViewAll, session.user]);
+
+  // Selected day inspector breakdown (defaults to today)
+  const selectedDayDetail = useMemo(() => {
+    const found = dailySeries.find((p) => p.date === selectedDay) || dailySeries[dailySeries.length - 1];
+    const dayMap = logsByDateAndStaff.get(found.date) || new Map<string, AttendanceRecord>();
+    const roster = (canViewAll ? activeStaff : [session.user]).map((member) => ({
+      member,
+      record: dayMap.get(member.id) || null,
+    }));
+    const presentList = roster.filter((r) => Boolean(r.record));
+    const absentList = roster.filter((r) => !r.record);
+    return { ...found, presentList, absentList };
+  }, [dailySeries, selectedDay, logsByDateAndStaff, activeStaff, canViewAll, session.user]);
+
+  // Per-employee attendance percentage & total hours scorecard across selected window
+  const employeeScorecard = useMemo(() => {
+    const windowDateSet = new Set(dailySeries.map((p) => p.date));
+    const members = canViewAll ? activeStaff : [session.user];
+
+    return members
+      .map((member) => {
+        const memberLogs = logs.filter((l) => l.staff_id === member.id && windowDateSet.has(l.work_date));
+        const uniqueDates = new Set(memberLogs.map((l) => l.work_date));
+        const daysPresent = uniqueDates.size;
+        const pct = Math.min(100, Math.round((daysPresent / trackedDaysInWindow) * 100));
+
+        let totalMinutes = 0;
+        for (const l of memberLogs) {
+          if (!l.check_in_at) continue;
+          const start = new Date(l.check_in_at).getTime();
+          const end = l.check_out_at
+            ? new Date(l.check_out_at).getTime()
+            : l.work_date === today
+            ? Date.now()
+            : start;
+          if (!Number.isNaN(start) && !Number.isNaN(end) && end >= start) {
+            totalMinutes += Math.floor((end - start) / 60000);
+          }
+        }
+        const totalHours = (totalMinutes / 60).toFixed(1);
+        const avgHours = daysPresent > 0 ? (totalMinutes / 60 / daysPresent).toFixed(1) : '0.0';
+        const todayRec = logsByDateAndStaff.get(today)?.get(member.id) || null;
+
+        return {
+          member,
+          daysPresent,
+          trackedDays: trackedDaysInWindow,
+          percent: pct,
+          totalHours,
+          avgHours,
+          todayRec,
+        };
+      })
+      .sort((a, b) => b.percent - a.percent || b.daysPresent - a.daysPresent);
+  }, [dailySeries, canViewAll, activeStaff, session.user, logs, trackedDaysInWindow, today, logsByDateAndStaff]);
+
+  const periodAveragePercent = useMemo(() => {
+    const activeDays = dailySeries.filter((p) => p.presentCount > 0 || p.date === today);
+    if (activeDays.length === 0) return 0;
+    const sum = activeDays.reduce((acc, p) => acc + p.percent, 0);
+    return Math.round(sum / activeDays.length);
+  }, [dailySeries, today]);
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -2118,7 +2280,7 @@ export const AttendanceOperationsModule: React.FC<{
       const res = await adminApi.checkAttendance(session.token, action, note.trim() || undefined);
       onRecordUpsert(res.record);
       setNote('');
-      onToast(action === 'checkin' ? 'Checked in for today!' : 'Checked out for today!');
+      onToast(action === 'checkin' ? 'Checked in & shift resumed!' : 'Checked out for today!');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Attendance update failed.', 'error');
     } finally {
@@ -2146,17 +2308,25 @@ export const AttendanceOperationsModule: React.FC<{
 
   return (
     <div className="space-y-5">
-      {/* Personal Check-In / Check-Out Panel */}
+      {/* Auto Check-In / Check-Out Live Shift Panel */}
       <div className="rounded-2xl bg-white border border-neutral-200 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-[#111111]">Today&apos;s Attendance · {formatDateLabel(today)}</h2>
-            <p className="text-xs text-neutral-500 mt-0.5">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#00B050] mb-1">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Automatic Attendance Enabled · Login = Auto Check-In · Logout = Auto Check-Out</span>
+            </div>
+            <h2 className="text-base font-bold text-[#111111]">
+              Your Shift Today · {formatDateLabel(today)}
+            </h2>
+            <p className="text-xs text-neutral-600 mt-0.5">
               {myToday
                 ? `Checked in at ${formatShortTime(myToday.check_in_at)}${
-                    myToday.check_out_at ? ` · Checked out at ${formatShortTime(myToday.check_out_at)}` : ' · Shift active'
-                  } (${computeDuration(myToday.check_in_at, myToday.check_out_at)})`
-                : 'You have not checked in yet today.'}
+                    myToday.check_out_at
+                      ? ` · Checked out at ${formatShortTime(myToday.check_out_at)}`
+                      : ' · Shift active now'
+                  } · Worked ${computeDuration(myToday.check_in_at, myToday.check_out_at)}`
+                : 'Your check-in starts automatically on sign-in.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -2164,28 +2334,363 @@ export const AttendanceOperationsModule: React.FC<{
               type="button"
               disabled={busy}
               onClick={() => handleCheck('checkin')}
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00B050] hover:bg-[#009945] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00B050] hover:bg-[#009945] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
             >
               <UserCheck className="w-4 h-4" />
-              <span>{myToday ? 'Update Check-In Note' : 'Check In Now'}</span>
+              <span>{myToday?.check_out_at ? 'Resume Shift' : myToday ? 'Save Shift Note' : 'Check In Now'}</span>
             </button>
             <button
               type="button"
               disabled={busy || !myToday}
               onClick={() => handleCheck('checkout')}
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#111111] hover:bg-[#D65F24] text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#111111] hover:bg-[#D65F24] text-white text-xs font-bold cursor-pointer disabled:opacity-40"
             >
               <Clock className="w-4 h-4" />
-              <span>Check Out</span>
+              <span>Check Out Early</span>
             </button>
           </div>
         </div>
         <input
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="Optional shift note (e.g. Remote · Targeto sprint, Office · Client review)..."
+          placeholder="Optional shift note (e.g. Office · Targeto sprint, Remote · Client call)..."
           className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F7F5] border border-neutral-200 text-xs"
         />
+      </div>
+
+      {/* Live Attendance KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="rounded-2xl bg-white border border-neutral-200 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-neutral-500">
+            <span>Today&apos;s Attendance</span>
+            <Activity className="w-4 h-4 text-[#D65F24]" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-[#111111] tabular-nums">
+            {todayStats.percent}%
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-neutral-100 mt-2 overflow-hidden">
+            <div
+              className={`h-full rounded-full ${
+                todayStats.percent >= 80
+                  ? 'bg-[#00B050]'
+                  : todayStats.percent >= 50
+                  ? 'bg-[#D65F24]'
+                  : 'bg-red-500'
+              }`}
+              style={{ width: `${todayStats.percent}%` }}
+            />
+          </div>
+          <div className="text-[11px] text-neutral-500 mt-1.5">
+            {todayStats.presentCount} of {todayStats.total} {canViewAll ? 'employees came today' : 'logged today'}
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-white border border-neutral-200 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-neutral-500">
+            <span>Working Now</span>
+            <UserCheck className="w-4 h-4 text-[#00B050]" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-[#00B050] tabular-nums">
+            {todayStats.workingCount}
+          </div>
+          <div className="text-[11px] text-neutral-500 mt-1">
+            Logged in &amp; shift currently active
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-white border border-neutral-200 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-neutral-500">
+            <span>Checked Out Today</span>
+            <Clock className="w-4 h-4 text-[#111111]" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-[#111111] tabular-nums">
+            {todayStats.checkedOutCount}
+          </div>
+          <div className="text-[11px] text-neutral-500 mt-1">
+            Logged out &amp; shift completed
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-white border border-neutral-200 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-neutral-500">
+            <span>{canViewAll ? 'Not Logged In Today' : `${chartDays}-Day Avg`}</span>
+            <TrendingUp className="w-4 h-4 text-[#D65F24]" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-[#111111] tabular-nums">
+            {canViewAll ? todayStats.absentCount : `${periodAveragePercent}%`}
+          </div>
+          <div className="text-[11px] text-neutral-500 mt-1">
+            {canViewAll ? `${chartDays}-day avg attendance: ${periodAveragePercent}%` : `Across ${trackedDaysInWindow} active day(s)`}
+          </div>
+        </div>
+      </div>
+
+      {/* Daily Attendance Percentage Chart (14-Day / 30-Day) */}
+      <div className="rounded-2xl bg-white border border-neutral-200 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#111111]">
+              Daily Attendance Chart &amp; Percentage ({chartDays} Days)
+            </h3>
+            <p className="text-xs text-neutral-500 mt-0.5">
+              Click any day bar to see exactly who came and who was absent on that date.
+            </p>
+          </div>
+          <div className="flex items-center gap-1 bg-[#F8F7F5] border border-neutral-200 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setChartDays(14)}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                chartDays === 14 ? 'bg-[#111111] text-white' : 'text-neutral-600 hover:bg-neutral-200/70'
+              }`}
+            >
+              14 Days
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartDays(30)}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                chartDays === 30 ? 'bg-[#111111] text-white' : 'text-neutral-600 hover:bg-neutral-200/70'
+              }`}
+            >
+              30 Days
+            </button>
+          </div>
+        </div>
+
+        {/* Bar Chart Area */}
+        <div className="overflow-x-auto pb-1">
+          <div
+            className={`grid gap-1.5 sm:gap-2 items-end h-48 pt-6 px-2 rounded-xl bg-[#FAF9F7] border border-neutral-100 ${
+              chartDays === 14 ? 'min-w-[540px] grid-cols-14' : 'min-w-[820px]'
+            }`}
+            style={{
+              gridTemplateColumns: `repeat(${dailySeries.length}, minmax(0, 1fr))`,
+            }}
+          >
+            {dailySeries.map((pt) => {
+              const isSelected = pt.date === selectedDayDetail.date;
+              const isToday = pt.date === today;
+              const barColor =
+                pt.percent >= 80
+                  ? 'bg-[#00B050]'
+                  : pt.percent >= 50
+                  ? 'bg-[#D65F24]'
+                  : pt.percent > 0
+                  ? 'bg-red-500'
+                  : 'bg-neutral-200';
+              const heightPct = pt.percent > 0 ? Math.max(12, pt.percent) : 6;
+
+              return (
+                <button
+                  key={pt.date}
+                  type="button"
+                  onClick={() => setSelectedDay(pt.date)}
+                  title={`${pt.shortLabel} (${pt.weekday}): ${pt.percent}% (${pt.presentCount}/${pt.totalCount} present)`}
+                  className={`group flex flex-col items-center justify-end h-full rounded-lg px-0.5 py-1 transition-colors cursor-pointer ${
+                    isSelected ? 'bg-orange-50/90 ring-1 ring-[#D65F24]' : 'hover:bg-neutral-100/80'
+                  }`}
+                >
+                  <span
+                    className={`font-mono text-[10px] font-bold tabular-nums mb-1 ${
+                      pt.percent > 0 ? 'text-[#111111]' : 'text-neutral-400'
+                    }`}
+                  >
+                    {chartDays === 14 || isSelected || pt.percent > 0 ? `${pt.percent}%` : ''}
+                  </span>
+                  <div className="w-full flex-1 flex items-end justify-center px-0.5">
+                    <div
+                      className={`w-full max-w-[26px] rounded-t-md transition-all ${barColor}`}
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  </div>
+                  <span
+                    className={`mt-1.5 font-mono text-[10px] leading-none truncate ${
+                      isToday ? 'font-bold text-[#D65F24]' : 'text-neutral-500'
+                    }`}
+                  >
+                    {pt.shortLabel.slice(0, 2)}
+                  </span>
+                  <span className="text-[9px] text-neutral-400 leading-tight">
+                    {chartDays === 14 ? pt.weekday : pt.shortLabel.slice(3, 6)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Selected Date Attendance Breakdown ("Who Came on This Day") */}
+        <div className="rounded-xl bg-[#F8F7F5] border border-neutral-200 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-[#111111]">
+              {formatDateLabel(selectedDayDetail.date)} ({selectedDayDetail.weekday}) ·{' '}
+              <span className="font-mono text-[#D65F24]">{selectedDayDetail.percent}% Attendance</span>
+            </div>
+            <div className="font-mono text-xs text-neutral-600 tabular-nums">
+              Came: <strong className="text-[#00B050]">{selectedDayDetail.presentList.length}</strong> · Absent:{' '}
+              <strong className="text-red-600">{selectedDayDetail.absentList.length}</strong>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="bg-white rounded-xl border border-neutral-200 p-3">
+              <div className="text-[11px] font-bold text-[#00B050] mb-2">
+                Present ({selectedDayDetail.presentList.length})
+              </div>
+              {selectedDayDetail.presentList.length === 0 ? (
+                <p className="text-xs text-neutral-500">No check-ins recorded on this date.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {selectedDayDetail.presentList.map(({ member, record }) => (
+                    <div
+                      key={member.id}
+                      className="flex items-center justify-between gap-2 text-xs py-1 border-b border-neutral-100 last:border-0"
+                    >
+                      <span className="font-semibold text-[#111111] truncate">
+                        {member.fullName}{' '}
+                        <span className="font-mono text-[10px] text-neutral-500">({member.roleCode})</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-neutral-600 shrink-0 tabular-nums">
+                        {formatShortTime(record?.check_in_at)} → {record?.check_out_at ? formatShortTime(record.check_out_at) : 'Active'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-xl border border-neutral-200 p-3">
+              <div className="text-[11px] font-bold text-neutral-600 mb-2">
+                Absent / Not Logged In ({selectedDayDetail.absentList.length})
+              </div>
+              {selectedDayDetail.absentList.length === 0 ? (
+                <p className="text-xs text-[#00B050] font-medium">100% attendance on this date!</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedDayDetail.absentList.map(({ member }) => (
+                    <span
+                      key={member.id}
+                      className="px-2.5 py-1 rounded-lg bg-[#F8F7F5] border border-neutral-200 text-xs text-neutral-700"
+                    >
+                      {member.fullName} <span className="font-mono text-[10px] text-neutral-400">({member.roleCode})</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Who Came Today + Per-Employee Attendance Percentage Scorecard */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Live Today Presence Roster */}
+        <div className="xl:col-span-5 rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#111111]">Who Came Today (Live)</h3>
+              <p className="text-xs text-neutral-500">Real-time check-in &amp; check-out status</p>
+            </div>
+            <span className="font-mono text-xs font-bold text-[#D65F24] tabular-nums">
+              {todayStats.presentCount}/{todayStats.total}
+            </span>
+          </div>
+
+          <div className="divide-y divide-neutral-100">
+            {todayStats.roster.map(({ member, record, state }) => (
+              <div key={member.id} className="py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#111111] truncate">{member.fullName}</div>
+                  <div className="text-[11px] text-neutral-500 font-mono truncate">
+                    {member.roleCode}
+                    {record?.check_in_at &&
+                      ` · In ${formatShortTime(record.check_in_at)}${
+                        record.check_out_at ? ` · Out ${formatShortTime(record.check_out_at)}` : ''
+                      }`}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <span
+                    className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                      state === 'working'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : state === 'checked_out'
+                        ? 'bg-neutral-200 text-neutral-800'
+                        : 'bg-red-50 text-red-700'
+                    }`}
+                  >
+                    {state === 'working' ? 'Working Now' : state === 'checked_out' ? 'Checked Out' : 'Not In'}
+                  </span>
+                  {record?.check_in_at && (
+                    <div className="font-mono text-[11px] text-neutral-600 mt-0.5 tabular-nums">
+                      {computeDuration(record.check_in_at, record.check_out_at)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Employee Attendance Percentage Scorecard */}
+        <div className="xl:col-span-7 rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#111111]">
+                Employee Attendance Percentage ({chartDays}-Day Window)
+              </h3>
+              <p className="text-xs text-neutral-500">
+                Presence rate &amp; logged work hours across {trackedDaysInWindow} active office day(s)
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {employeeScorecard.map((row) => (
+              <div
+                key={row.member.id}
+                className="p-3 rounded-xl bg-[#FAF9F7] border border-neutral-100 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-[#111111]">{row.member.fullName}</span>
+                    <span className="ml-2 font-mono text-[10px] text-neutral-500">{row.member.roleCode}</span>
+                  </div>
+                  <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
+                    <span className="text-neutral-600">
+                      {row.daysPresent}/{row.trackedDays} days
+                    </span>
+                    <span className="text-neutral-600">{row.totalHours}h total</span>
+                    <span
+                      className={`font-bold ${
+                        row.percent >= 80
+                          ? 'text-[#00B050]'
+                          : row.percent >= 50
+                          ? 'text-[#D65F24]'
+                          : 'text-red-600'
+                      }`}
+                    >
+                      {row.percent}%
+                    </span>
+                  </div>
+                </div>
+                <div className="w-full h-2 rounded-full bg-neutral-200 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      row.percent >= 80
+                        ? 'bg-[#00B050]'
+                        : row.percent >= 50
+                        ? 'bg-[#D65F24]'
+                        : 'bg-red-500'
+                    }`}
+                    style={{ width: `${row.percent}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Filter + Export Bar */}
@@ -2243,7 +2748,7 @@ export const AttendanceOperationsModule: React.FC<{
               </div>
               <div className="flex items-center justify-between text-xs font-mono text-neutral-700 tabular-nums">
                 <span>In: {formatShortTime(l.check_in_at)}</span>
-                <span>Out: {formatShortTime(l.check_out_at)}</span>
+                <span>Out: {l.check_out_at ? formatShortTime(l.check_out_at) : 'Active'}</span>
                 <span className="font-bold text-[#00B050]">{computeDuration(l.check_in_at, l.check_out_at)}</span>
               </div>
               {l.note && <div className="text-[11px] text-neutral-500">{l.note}</div>}
@@ -2284,7 +2789,7 @@ export const AttendanceOperationsModule: React.FC<{
                       {formatShortTime(l.check_in_at)}
                     </td>
                     <td className="py-2.5 px-4 font-mono text-neutral-700 tabular-nums">
-                      {formatShortTime(l.check_out_at)}
+                      {l.check_out_at ? formatShortTime(l.check_out_at) : <span className="text-[#00B050] font-semibold">Active</span>}
                     </td>
                     <td className="py-2.5 px-4 font-mono font-semibold text-[#00B050] text-right tabular-nums">
                       {computeDuration(l.check_in_at, l.check_out_at)}

@@ -26,6 +26,11 @@ import {
   Loader2,
   Check,
   Landmark,
+  Copy,
+  Eye,
+  EyeOff,
+  RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   ALL_ROLES,
@@ -50,7 +55,11 @@ type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP';
 function formatCurrency(amountInr: number, currency: CurrencyCode = 'INR', fx?: FxRatesPayload | null): string {
   const safe = Number(amountInr) || 0;
   if (currency === 'INR' || !fx) {
-    return `₹${Math.round(safe).toLocaleString('en-IN')}`;
+    const hasFraction = Math.abs(safe - Math.round(safe)) > 0.001;
+    return `₹${safe.toLocaleString('en-IN', {
+      minimumFractionDigits: hasFraction ? 2 : 0,
+      maximumFractionDigits: 2,
+    })}`;
   }
   const rate = fx.rates[currency] || 0;
   const converted = safe * rate;
@@ -127,7 +136,7 @@ export const InquiriesDeskModule: React.FC<{
     Record<string, { status?: StudioInquiry['status']; assignedToId?: string; seniorRemark?: string }>
   >({});
   const [appDrafts, setAppDrafts] = useState<
-    Record<string, { status?: JobApplicationRecord['status']; hrNotes?: string }>
+    Record<string, { status?: JobApplicationRecord['status']; hrNotes?: string; interviewDate?: string }>
   >({});
   const [savingId, setSavingId] = useState<string | null>(null);
 
@@ -151,6 +160,7 @@ export const InquiriesDeskModule: React.FC<{
       if (appStatusFilter !== 'all' && a.status !== appStatusFilter) return false;
       if (!q) return true;
       return (
+        (a.application_number || '').toLowerCase().includes(q) ||
         a.full_name.toLowerCase().includes(q) ||
         a.email.toLowerCase().includes(q) ||
         a.applying_position.toLowerCase().includes(q) ||
@@ -503,13 +513,17 @@ export const InquiriesDeskModule: React.FC<{
             const draft = appDrafts[app.id] || {};
             const statusVal = draft.status ?? app.status;
             const notesVal = draft.hrNotes ?? app.hr_notes ?? '';
-            const hasChanges = statusVal !== app.status || notesVal !== (app.hr_notes ?? '');
+            const interviewDateVal = draft.interviewDate ?? app.interview_date ?? '';
+            const hasChanges =
+              statusVal !== app.status ||
+              notesVal !== (app.hr_notes ?? '') ||
+              interviewDateVal !== (app.interview_date ?? '');
             const isSaving = savingId === app.id;
 
             const waClean = app.phone.replace(/[^\d]/g, '');
             const waHref = waClean
               ? `https://wa.me/${waClean.startsWith('91') || waClean.length > 10 ? waClean : `91${waClean}`}?text=${encodeURIComponent(
-                  `Hi ${app.full_name}, regarding your ${app.applying_position} application at DEVELOPERS STUDIO...`
+                  `Hi ${app.full_name}, regarding your ${app.applying_position} application${app.application_number ? ` (${app.application_number})` : ''} at DEVELOPERS STUDIO...`
                 )}`
               : null;
 
@@ -524,6 +538,11 @@ export const InquiriesDeskModule: React.FC<{
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h4 className="font-serif text-lg font-bold text-[#111111]">{app.full_name}</h4>
+                      {app.application_number && (
+                        <span className="px-2 py-0.5 rounded-md bg-[#D65F24]/12 border border-[#D65F24]/25 text-[#D65F24] font-mono text-[11px] font-bold">
+                          {app.application_number}
+                        </span>
+                      )}
                       <span className="px-2.5 py-0.5 rounded-md bg-[#111111] text-white text-[11px] font-bold">
                         {app.applying_position}
                       </span>
@@ -538,6 +557,7 @@ export const InquiriesDeskModule: React.FC<{
                     </div>
                     <p className="text-xs text-neutral-500 font-mono mt-1 break-all">
                       {app.email} · {app.phone} · Applied {new Date(app.submitted_at).toLocaleDateString('en-IN')}
+                      {app.interview_date ? ` · Interview: ${app.interview_date}` : ''}
                     </p>
                   </div>
                   <span
@@ -659,6 +679,20 @@ export const InquiriesDeskModule: React.FC<{
                     </select>
 
                     <input
+                      type="date"
+                      value={interviewDateVal}
+                      disabled={isSaving}
+                      title="Interview Date (visible on applicant status tracker)"
+                      onChange={(e) =>
+                        setAppDrafts((prev) => ({
+                          ...prev,
+                          [app.id]: { ...prev[app.id], interviewDate: e.target.value },
+                        }))
+                      }
+                      className="h-9 px-2.5 rounded-xl bg-[#F8F7F5] border border-neutral-300 text-xs font-mono"
+                    />
+
+                    <input
                       type="text"
                       value={notesVal}
                       disabled={isSaving}
@@ -678,6 +712,7 @@ export const InquiriesDeskModule: React.FC<{
                         updateApplication(app.id, {
                           status: statusVal,
                           hrNotes: notesVal,
+                          interviewDate: interviewDateVal,
                         })
                       }
                       className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap ${
@@ -702,6 +737,7 @@ export const InquiriesDeskModule: React.FC<{
                           updateApplication(app.id, {
                             status: 'approved',
                             hrNotes: notesVal,
+                            interviewDate: interviewDateVal,
                             ceoDecisionNote: notesVal || 'Approved by CEO.',
                           })
                         }
@@ -3039,6 +3075,9 @@ export const FinanceVaultModule: React.FC<{
                     <div>Handled By: <strong>{receiptEntry.paid_by_name}</strong></div>
                   )}
                   <div>Method: <strong>{receiptEntry.payment_method || 'UPI'}</strong></div>
+                  {receiptEntry.bank_account && (
+                    <div>Account: <strong className="font-mono">{receiptEntry.bank_account}</strong></div>
+                  )}
                   {receiptEntry.reference_code && (
                     <div>UTR / Ref: <strong className="font-mono">{receiptEntry.reference_code}</strong></div>
                   )}
@@ -3057,9 +3096,13 @@ export const FinanceVaultModule: React.FC<{
                     <tr>
                       <td className="px-4 py-3.5">
                         <div className="font-semibold text-[#111111]">{receiptEntry.title}</div>
-                        {receiptEntry.notes && <div className="text-neutral-500 mt-0.5">{receiptEntry.notes}</div>}
+                        {receiptEntry.notes && (
+                          <div className="text-neutral-500 mt-1 whitespace-pre-line leading-relaxed">
+                            {receiptEntry.notes}
+                          </div>
+                        )}
                       </td>
-                      <td className="px-4 py-3.5 text-right font-mono font-semibold">
+                      <td className="px-4 py-3.5 text-right font-mono font-semibold align-top">
                         {formatInrExact(receiptEntry.subtotal_inr ?? receiptEntry.amount_inr)}
                       </td>
                     </tr>
@@ -3092,6 +3135,26 @@ export const FinanceVaultModule: React.FC<{
                   </tbody>
                 </table>
               </div>
+
+              {(() => {
+                const match = (receiptEntry.notes || '').match(/Receipt Proof:\s*(\/assets\/[^\s]+)/i);
+                const receiptImgPath = match ? match[1] : null;
+                if (!receiptImgPath) return null;
+                return (
+                  <div className="rounded-xl border border-neutral-200 bg-[#F8F7F5] p-4">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 mb-3">
+                      Attached Payment Receipt Screenshot
+                    </div>
+                    <div className="flex justify-center rounded-lg bg-[#111111] p-3">
+                      <img
+                        src={receiptImgPath}
+                        alt={`Payment receipt for ${receiptEntry.title}`}
+                        className="max-h-80 w-auto rounded-md object-contain"
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {fxRates && (
                 <div className="text-[11px] text-neutral-500 flex flex-wrap items-center justify-between gap-2">
@@ -3948,17 +4011,76 @@ const AUDIT_ALLOWED_ROLES: ReadonlySet<ExecutiveRoleCode> = new Set(['CEO', 'CTO
 // =============================================================================
 // 5. SECURITY & AUDIT LOGS (Strictly CEO, CTO, CFO & COO Only)
 // =============================================================================
+function generateStrongPassword(length = 14): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '@#$%&*!?';
+  const all = upper + lower + digits + symbols;
+  const bytes = new Uint32Array(length);
+  window.crypto.getRandomValues(bytes);
+  const chars = [
+    upper[bytes[0] % upper.length],
+    lower[bytes[1] % lower.length],
+    digits[bytes[2] % digits.length],
+    symbols[bytes[3] % symbols.length],
+  ];
+  for (let i = 4; i < length; i++) {
+    chars.push(all[bytes[i] % all.length]);
+  }
+  // Fisher-Yates shuffle using crypto values
+  const shuffleBytes = new Uint32Array(chars.length);
+  window.crypto.getRandomValues(shuffleBytes);
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = shuffleBytes[i] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join('');
+}
+
 export const SecurityAuditModule: React.FC<{
   session: ExecutiveSession;
+  staff: SafeStaffAccount[];
   auditLogs: AuditLogEntry[];
   onTokenRotated: (token: string, expiresAt: number) => void;
   onToast: (msg: string, tone?: 'success' | 'error') => void;
-}> = ({ session, auditLogs, onTokenRotated, onToast }) => {
+}> = ({ session, staff, auditLogs, onTokenRotated, onToast }) => {
   const canViewAudit = AUDIT_ALLOWED_ROLES.has(session.user.roleCode);
+  const isCeo = session.user.roleCode === 'CEO';
+  const isCto = session.user.roleCode === 'CTO';
+  const canBulkRotate = isCeo || isCto;
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [auditSearch, setAuditSearch] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // CEO & CTO Bulk Password Rotation state (CEO account strictly locked for CTO)
+  const [bulkDrafts, setBulkDrafts] = useState<Record<string, string>>({});
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [handoverList, setHandoverList] = useState<
+    Array<{ fullName: string; roleCode: string; username: string; password: string }>
+  >([]);
+
+  const activeAccounts = useMemo(
+    () =>
+      [...staff]
+        .filter((m) => m.status === 'active')
+        .sort((a, b) => a.seniorityRank - b.seniorityRank || a.fullName.localeCompare(b.fullName)),
+    [staff]
+  );
+
+  const rotatableAccounts = useMemo(
+    () => activeAccounts.filter((m) => isCeo || m.roleCode !== 'CEO'),
+    [activeAccounts, isCeo]
+  );
+
+  const filledBulkCount = useMemo(
+    () => rotatableAccounts.filter((m) => (bulkDrafts[m.id] || '').trim().length > 0).length,
+    [rotatableAccounts, bulkDrafts]
+  );
 
   const filteredLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -3988,6 +4110,105 @@ export const SecurityAuditModule: React.FC<{
     }
   };
 
+  const handleGenerateAll = () => {
+    const next: Record<string, string> = {};
+    const nextReveal: Record<string, boolean> = {};
+    for (const member of rotatableAccounts) {
+      next[member.id] = generateStrongPassword(14);
+      nextReveal[member.id] = true;
+    }
+    setBulkDrafts(next);
+    setRevealedIds(nextReveal);
+    onToast(
+      `Generated unique 14-character passwords for ${rotatableAccounts.length} team account(s)${
+        !isCeo ? ' (CEO account protected)' : ''
+      }. Review and click Save.`
+    );
+  };
+
+  const handleBulkSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const updates = rotatableAccounts
+      .map((m) => ({
+        member: m,
+        staffId: m.id,
+        newPassword: (bulkDrafts[m.id] || '').trim(),
+      }))
+      .filter((u) => u.newPassword.length > 0);
+
+    if (updates.length === 0) {
+      onToast('Enter or generate at least one new password first.', 'error');
+      return;
+    }
+
+    const tooShort = updates.find((u) => u.newPassword.length < 8);
+    if (tooShort) {
+      onToast(`${tooShort.member.fullName}'s password must be at least 8 characters.`, 'error');
+      return;
+    }
+
+    setBulkSaving(true);
+    try {
+      const res = await adminApi.bulkResetPasswords(
+        session.token,
+        updates.map((u) => ({ staffId: u.staffId, newPassword: u.newPassword }))
+      );
+      if (res.token && res.expiresAt) {
+        onTokenRotated(res.token, res.expiresAt);
+      }
+      setHandoverList(
+        updates.map((u) => ({
+          fullName: u.member.fullName,
+          roleCode: u.member.roleCode,
+          username: u.member.username,
+          password: u.newPassword,
+        }))
+      );
+      setBulkDrafts({});
+      setRevealedIds({});
+      onToast(res.message);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to update passwords.', 'error');
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
+  const formatHandoverText = () => {
+    const lines = [
+      'DEVELOPERS STUDIO — UPDATED EXECUTIVE & EMPLOYEE CREDENTIALS',
+      `Generated on: ${new Date().toLocaleString('en-IN')}`,
+      'Keep this private and share each credential only with its owner.',
+      '------------------------------------------------------------',
+      ...handoverList.map(
+        (h) => `${h.roleCode} | ${h.fullName} | Login: ${h.username} (or ${h.roleCode}) | Password: ${h.password}`
+      ),
+    ];
+    return lines.join('\n');
+  };
+
+  const handleCopyHandover = async () => {
+    try {
+      await navigator.clipboard.writeText(formatHandoverText());
+      onToast('Copied updated credentials sheet to clipboard.');
+    } catch {
+      onToast('Could not copy automatically — use Download .txt instead.', 'error');
+    }
+  };
+
+  const handleDownloadHandover = () => {
+    const blob = new Blob([formatHandoverText()], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `developers-studio-passwords-${new Date().toISOString().slice(0, 10)}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+    onToast('Downloaded private credentials file to your device.');
+  };
+
   if (!canViewAudit) {
     return (
       <div className="rounded-2xl bg-amber-50 border border-amber-200 p-5 flex items-center gap-3 text-xs text-amber-900">
@@ -3999,6 +4220,195 @@ export const SecurityAuditModule: React.FC<{
 
   return (
     <div className="space-y-5">
+      {/* CEO & CTO Bulk Password Rotation (CEO Account Strictly Locked for CTO) */}
+      {canBulkRotate && (
+        <form onSubmit={handleBulkSave} className="rounded-2xl bg-white border border-neutral-200 p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-bold text-[#111111]">
+                <ShieldCheck className="w-4 h-4 text-[#D65F24]" />
+                <span>
+                  {isCeo
+                    ? "Update Everyone's Passwords (CEO Vault Rotation)"
+                    : 'Team Password Rotation (CTO Access · CEO Protected)'}
+                </span>
+              </div>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                {isCeo
+                  ? 'Set new unique passwords for all executives & employees at once. Saved securely as salted hashes on the server & synced to Cloud Vault; old sessions are signed out automatically.'
+                  : 'Rotate passwords for team members and executives. The CEO account is strictly protected and can only be changed by the CEO.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleGenerateAll}
+              className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F8F7F5] hover:bg-neutral-200/80 border border-neutral-300 text-xs font-bold text-[#111111] cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#D65F24]" />
+              <span>{isCeo ? 'Auto-Generate All' : 'Auto-Generate Team'}</span>
+            </button>
+          </div>
+
+          <div className="divide-y divide-neutral-100 border border-neutral-200 rounded-xl overflow-hidden">
+            {activeAccounts.map((member) => {
+              const isLockedCeo = !isCeo && member.roleCode === 'CEO';
+              const val = bulkDrafts[member.id] || '';
+              const shown = Boolean(revealedIds[member.id]);
+              return (
+                <div
+                  key={member.id}
+                  className={`p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                    isLockedCeo ? 'bg-neutral-50' : 'bg-white hover:bg-[#FAF9F7]'
+                  }`}
+                >
+                  <div className="min-w-0 sm:w-56 shrink-0">
+                    <div className="text-xs font-bold text-[#111111] truncate">
+                      {member.fullName}{' '}
+                      {member.id === session.user.id && (
+                        <span className="text-[10px] font-semibold text-[#D65F24]">(You)</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono text-neutral-500 truncate">
+                      {member.roleCode} · @{member.username}
+                    </div>
+                  </div>
+
+                  {isLockedCeo ? (
+                    <div className="flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        Protected CEO Account — Only the CEO can change this password
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 flex-1">
+                      <div className="relative flex-1">
+                        <input
+                          type={shown ? 'text' : 'password'}
+                          value={val}
+                          onChange={(e) =>
+                            setBulkDrafts((prev) => ({ ...prev, [member.id]: e.target.value }))
+                          }
+                          placeholder="Leave blank to keep current, or type new 8+ char password..."
+                          maxLength={128}
+                          className="w-full h-9 pl-3 pr-9 rounded-lg bg-[#F8F7F5] border border-neutral-300 text-xs font-mono focus:border-[#D65F24] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRevealedIds((prev) => ({ ...prev, [member.id]: !prev[member.id] }))
+                          }
+                          aria-label={shown ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-[#111111] cursor-pointer"
+                        >
+                          {shown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBulkDrafts((prev) => ({ ...prev, [member.id]: generateStrongPassword(14) }));
+                          setRevealedIds((prev) => ({ ...prev, [member.id]: true }));
+                        }}
+                        className="h-9 px-2.5 rounded-lg bg-[#F8F7F5] hover:bg-neutral-200 border border-neutral-300 text-[11px] font-semibold text-[#111111] cursor-pointer whitespace-nowrap"
+                      >
+                        Generate
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-neutral-500">
+              {filledBulkCount > 0
+                ? `${filledBulkCount} of ${rotatableAccounts.length} eligible account(s) queued for password update`
+                : 'Type passwords manually or click Auto-Generate'}
+            </span>
+            <button
+              type="submit"
+              disabled={bulkSaving || filledBulkCount === 0}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#D65F24] hover:bg-[#B94E1A] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              {bulkSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              <span>
+                {bulkSaving
+                  ? 'Updating Server & Cloud...'
+                  : `Save ${filledBulkCount > 0 ? filledBulkCount : 'All'} Updated Password${filledBulkCount === 1 ? '' : 's'}`}
+              </span>
+            </button>
+          </div>
+
+          {/* One-Time Client-Side Handover Sheet After Successful Update */}
+          {handoverList.length > 0 && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-emerald-900">
+                    Passwords Updated! Save or Copy This One-Time Handover List Now
+                  </div>
+                  <div className="text-[11px] text-emerald-800">
+                    For security, plaintext passwords are never stored on the server and will disappear once you close this box.
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyHandover()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-100 text-xs font-bold text-emerald-900 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copy All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadHandover}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download .txt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHandoverList([])}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-lg border border-emerald-200 divide-y divide-emerald-100 text-xs font-mono">
+                {handoverList.map((item) => (
+                  <div key={item.username} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#111111]">
+                      {item.roleCode} · {item.fullName} (@{item.username})
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-emerald-800 font-bold select-all">{item.password}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(item.password);
+                            onToast(`Copied ${item.roleCode} password to clipboard.`);
+                          } catch {
+                            onToast('Copy failed — highlight and copy manually.', 'error');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-sans font-semibold text-emerald-900 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" /> Copy
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </form>
+      )}
+
       <form onSubmit={handleChangePwd} className="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
         <div className="flex items-center gap-2 text-sm font-bold text-[#111111]">
           <KeyRound className="w-4 h-4 text-[#D65F24]" />

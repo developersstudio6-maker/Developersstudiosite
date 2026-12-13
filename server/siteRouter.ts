@@ -145,6 +145,18 @@ function cleanSafeHttpUrl(val: unknown): string {
   }
 }
 
+function cleanSafeImageUrl(val: unknown): string {
+  const raw = cleanStr(val, 300);
+  if (!raw) return '';
+  if (/^\/api\/media\/[a-zA-Z0-9_-]{4,64}\/file$/.test(raw)) {
+    return raw;
+  }
+  if (/^\/assets\/[a-zA-Z0-9_./-]{2,200}$/.test(raw) && !raw.includes('..')) {
+    return raw;
+  }
+  return cleanSafeHttpUrl(raw);
+}
+
 function cleanStringList(val: unknown, maxItems: number, maxItemLen: number): string[] {
   if (!Array.isArray(val)) return [];
   const out: string[] = [];
@@ -360,11 +372,11 @@ async function authorizeSiteCmsAdmin(req: Request): Promise<{
 
   const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
   const exec = authenticateExecutiveBearer(authHeader);
-  if (exec && exec.role === 'CEO') {
+  if (exec && (exec.role === 'CEO' || exec.role === 'CTO')) {
     return {
       actorId: exec.user.id,
       actorName: exec.user.full_name,
-      actorRole: 'CEO',
+      actorRole: exec.role,
       via: 'ceo_vault',
     };
   }
@@ -736,7 +748,7 @@ export function createSiteRouter(): express.Router {
     const highlights = cleanStringList(req.body?.highlights, 8, 180);
     const technologies = cleanStringList(req.body?.technologies, 10, 50);
     const liveUrl = cleanSafeHttpUrl(req.body?.liveUrl);
-    const imageUrl = cleanSafeHttpUrl(req.body?.imageUrl);
+    const imageUrl = cleanSafeImageUrl(req.body?.imageUrl);
     const featured = req.body?.featured === false ? 0 : 1;
 
     if (title.length < 2 || summary.length < 10) {
@@ -976,7 +988,7 @@ export function createSiteRouter(): express.Router {
             JSON.stringify(cleanStringList(p.highlights, 8, 180)),
             JSON.stringify(cleanStringList(p.technologies, 10, 50)),
             cleanSafeHttpUrl(p.liveUrl),
-            cleanSafeHttpUrl(p.imageUrl),
+            cleanSafeImageUrl(p.imageUrl),
             p.featured === false ? 0 : 1,
             now,
             now
