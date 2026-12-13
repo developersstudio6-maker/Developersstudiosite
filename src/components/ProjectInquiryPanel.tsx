@@ -13,12 +13,9 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { STUDIO_CONTACT } from '../data/studioData';
-import {
-  createInquiry,
-  type BudgetRange,
-  type ServiceType,
-} from '../lib/firebase';
+import type { BudgetRange, ServiceType } from '../lib/firebase';
 import { adminApi } from '../lib/adminApi';
+import { siteApi } from '../lib/siteApi';
 
 export type InquiryPanelTab = 'project' | 'join';
 
@@ -141,42 +138,19 @@ export const ProjectInquiryForm: React.FC<ProjectInquiryFormProps> = ({
 
     setSubmitting(true);
     try {
-      const apiRes = await fetch('/api/admin/public-inquiry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName,
-          email,
-          phone,
+      const apiData = await siteApi.submitInquiry(
+        {
+          fullName: fullName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
           serviceType,
           budget,
-          description,
-        }),
-      });
-      const apiData = await apiRes.json().catch(() => ({}));
-      if (!apiRes.ok) {
-        throw new Error(apiData?.error || 'Unable to submit inquiry right now.');
-      }
+          description: description.trim(),
+        },
+        user
+      );
 
-      let id = String(apiData.id || `inq_${Date.now()}`);
-
-      if (user) {
-        try {
-          id = await createInquiry({
-            userId: user.uid,
-            fullName,
-            email,
-            phone,
-            serviceType,
-            budget,
-            description,
-          });
-        } catch {
-          // Non-fatal: already saved in Executive Inquiry Desk
-        }
-      }
-
-      setSubmittedId(id);
+      setSubmittedId(String(apiData.id || `inq_${Date.now()}`));
       setDescription('');
       if (onInquiryCreated) await onInquiryCreated();
       onToast(

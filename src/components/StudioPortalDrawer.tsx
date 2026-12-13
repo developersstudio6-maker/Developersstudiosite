@@ -14,23 +14,15 @@ import {
   MessageSquareQuote,
 } from 'lucide-react';
 import {
-  addCustomProject,
   auth,
-  fetchAllInquiries,
-  fetchAllTestimonialsAdmin,
-  fetchUserInquiries,
   isStudioAdmin,
-  removeCustomProject,
-  removeTestimonialByAdmin,
-  saveSiteStats,
-  updateInquiryByAdmin,
-  verifyTestimonialByAdmin,
   type CustomProjectRecord,
   type InquiryRecord,
   type InquiryStatus,
   type SiteStatsRecord,
   type TestimonialRecord,
 } from '../lib/firebase';
+import { siteApi } from '../lib/siteApi';
 
 interface StudioPortalDrawerProps {
   open: boolean;
@@ -122,24 +114,20 @@ export const StudioPortalDrawer: React.FC<StudioPortalDrawerProps> = ({
 
     setLoading(true);
     try {
-      // Ensure the Firebase Auth ID token is attached before running protected queries
       await liveUser.getIdToken();
       if (isCancelled?.() || !auth.currentUser || auth.currentUser.uid !== user.uid) return;
 
-      const mine = await fetchUserInquiries(user.uid);
+      const mine = await siteApi.getMyInquiries(liveUser);
       if (isCancelled?.() || !auth.currentUser) return;
       setMyQuotes(mine);
 
       if (isAdmin && isStudioAdmin(auth.currentUser)) {
-        const [leads, reviews] = await Promise.all([
-          fetchAllInquiries(),
-          fetchAllTestimonialsAdmin(),
-        ]);
+        const cms = await siteApi.getCmsOverview({ firebaseUser: liveUser });
         if (isCancelled?.() || !auth.currentUser) return;
-        setAllLeads(leads);
-        setAllReviews(reviews);
+        setAllLeads(cms.inquiries);
+        setAllReviews(cms.testimonials);
         const editMap: Record<string, { status: InquiryStatus; adminNote: string }> = {};
-        for (const l of leads) {
+        for (const l of cms.inquiries) {
           editMap[l.id] = { status: l.status, adminNote: l.adminNote || '' };
         }
         setLeadEdits(editMap);
@@ -179,8 +167,8 @@ export const StudioPortalDrawer: React.FC<StudioPortalDrawerProps> = ({
     const edit = leadEdits[leadId];
     if (!edit) return;
     try {
-      await updateInquiryByAdmin(leadId, edit.status, edit.adminNote);
-      onToast('Client lead status updated.');
+      await siteApi.updateInquiryStatus(leadId, edit.status, edit.adminNote, { firebaseUser: user });
+      onToast('Client lead status updated live across Server & Portal.');
       await loadPortalData();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not update lead.', 'error');
@@ -191,13 +179,16 @@ export const StudioPortalDrawer: React.FC<StudioPortalDrawerProps> = ({
     e.preventDefault();
     setSavingStats(true);
     try {
-      await saveSiteStats(user.uid, {
-        websitesDelivered: Number(websitesCount) || 0,
-        gamesDeveloped: Number(gamesCount) || 0,
-        iotProjects: Number(iotCount) || 0,
-        appsDeveloped: Number(appsCount) || 0,
-        note: statsNote,
-      });
+      await siteApi.updateSiteStats(
+        {
+          websitesDelivered: Number(websitesCount) || 0,
+          gamesDeveloped: Number(gamesCount) || 0,
+          iotProjects: Number(iotCount) || 0,
+          appsDeveloped: Number(appsCount) || 0,
+          note: statsNote,
+        },
+        { firebaseUser: user }
+      );
       await onRefreshPublicData();
       onToast('Verified studio counters updated live across the site.');
     } catch (err) {
@@ -215,27 +206,30 @@ export const StudioPortalDrawer: React.FC<StudioPortalDrawerProps> = ({
     }
     setSavingProject(true);
     try {
-      await addCustomProject({
-        title: projTitle,
-        category: projCategory,
-        summary: projSummary,
-        highlights: projHighlights
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        technologies: projTech
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        liveUrl: projUrl,
-        featured: true,
-      });
+      await siteApi.publishProject(
+        {
+          title: projTitle,
+          category: projCategory,
+          summary: projSummary,
+          highlights: projHighlights
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          technologies: projTech
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          liveUrl: projUrl,
+          featured: true,
+        },
+        { firebaseUser: user }
+      );
       setProjTitle('');
       setProjSummary('');
       setProjHighlights('');
       setProjUrl('');
       await onRefreshPublicData();
-      onToast('Portfolio project published to the live showcase.');
+      onToast('Portfolio project published live to the showcase.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not publish project.', 'error');
     } finally {
@@ -352,7 +346,7 @@ export const StudioPortalDrawer: React.FC<StudioPortalDrawerProps> = ({
           {loading ? (
             <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#777777]">
               <Loader2 className="w-4 h-4 animate-spin text-[#D65F24]" />
-              <span>Syncing with Firestore...</span>
+              <span>Syncing live with server...</span>
             </div>
           ) : tab === 'quotes' ? (
             <div className="space-y-4">
@@ -639,9 +633,9 @@ export const StudioPortalDrawer: React.FC<StudioPortalDrawerProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          await removeCustomProject(cp.id);
+                          await siteApi.deleteProject(cp.id, { firebaseUser: user });
                           await onRefreshPublicData();
-                          onToast('Project removed.');
+                          onToast('Project removed live.');
                         }}
                         className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
                         aria-label={`Delete ${cp.title}`}
@@ -684,10 +678,10 @@ export const StudioPortalDrawer: React.FC<StudioPortalDrawerProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await verifyTestimonialByAdmin(rev.id, !rev.verified);
+                            await siteApi.moderateTestimonial(rev.id, !rev.verified, { firebaseUser: user });
                             await loadPortalData();
                             await onRefreshPublicData();
-                            onToast(rev.verified ? 'Review hidden from public.' : 'Review verified and published!');
+                            onToast(rev.verified ? 'Review hidden from public.' : 'Review verified and published live!');
                           }}
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-neutral-300 text-xs font-semibold text-[#111111] cursor-pointer"
                         >
@@ -697,7 +691,7 @@ export const StudioPortalDrawer: React.FC<StudioPortalDrawerProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await removeTestimonialByAdmin(rev.id);
+                            await siteApi.deleteTestimonial(rev.id, { firebaseUser: user });
                             await loadPortalData();
                             await onRefreshPublicData();
                             onToast('Review deleted.');

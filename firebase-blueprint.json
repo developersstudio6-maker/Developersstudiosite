@@ -310,6 +310,147 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "VaultMeta": {
+      "title": "VaultMeta",
+      "description": "Admin-only sync metadata for the Executive Vault cloud persistence layer.",
+      "type": "object",
+      "properties": {
+        "claimed": { "type": "boolean" },
+        "vaultRevision": { "type": "number" },
+        "syncedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "staffCount": { "type": "number" },
+        "financeCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["claimed", "vaultRevision", "syncedBy", "staffCount", "financeCount", "updatedAt"]
+    },
+    "VaultStaffRecord": {
+      "title": "VaultStaffRecord",
+      "description": "Admin-only durable staff account record with salted password hash and native skills list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role_code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 120 },
+        "seniority_rank": { "type": "number" },
+        "department": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "skills": { "type": "array" },
+        "compensation_note": { "type": "string", "maxLength": 200 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "password_hash": { "type": "string", "minLength": 10, "maxLength": 260 },
+        "created_at": { "type": "string", "maxLength": 60 },
+        "updated_at": { "type": "string", "maxLength": 60 },
+        "last_login_at": { "type": "string", "maxLength": 60 },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "username", "full_name", "role_code", "title", "seniority_rank",
+        "department", "email", "phone", "skills", "compensation_note", "bio",
+        "status", "password_hash", "created_at", "updated_at", "last_login_at", "syncedAt"
+      ]
+    },
+    "VaultFinanceRecord": {
+      "title": "VaultFinanceRecord",
+      "description": "Admin-only durable studio finance ledger, GST invoice, and investment round record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entry_type": { "type": "string", "enum": ["income", "expense", "invoice", "payroll", "targeto_revenue", "investment", "paid_for_others"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 100 },
+        "party_name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "amount_inr": { "type": "number" },
+        "subtotal_inr": { "type": "number" },
+        "gst_rate": { "type": "number" },
+        "gst_amount_inr": { "type": "number" },
+        "payment_status": { "type": "string", "enum": ["paid", "pending", "overdue", "approved"] },
+        "payment_method": { "type": "string", "maxLength": 80 },
+        "invoice_number": { "type": "string", "maxLength": 60 },
+        "party_gstin": { "type": "string", "maxLength": 40 },
+        "due_date": { "type": "string", "maxLength": 40 },
+        "bank_account": { "type": "string", "maxLength": 100 },
+        "paid_for": { "type": "string", "maxLength": 80 },
+        "funding_source": { "type": "string", "maxLength": 100 },
+        "project_name": { "type": "string", "maxLength": 100 },
+        "party_contact": { "type": "string", "maxLength": 100 },
+        "equity_or_terms": { "type": "string", "maxLength": 160 },
+        "paid_by_name": { "type": "string", "maxLength": 100 },
+        "round_stage": { "type": "string", "maxLength": 80 },
+        "equity_percent": { "type": "number" },
+        "valuation_inr": { "type": "number" },
+        "capital_allocation": { "type": "string", "maxLength": 240 },
+        "reference_code": { "type": "string", "maxLength": 80 },
+        "entry_date": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "created_by_id": { "type": "string", "maxLength": 80 },
+        "created_by_name": { "type": "string", "maxLength": 120 },
+        "created_at": { "type": "string", "maxLength": 60 },
+        "updated_at": { "type": "string", "maxLength": 60 },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "entry_type", "title", "category", "party_name", "amount_inr", "subtotal_inr",
+        "gst_rate", "gst_amount_inr", "payment_status", "payment_method", "invoice_number",
+        "party_gstin", "due_date", "bank_account", "paid_for", "funding_source", "project_name",
+        "party_contact", "equity_or_terms", "paid_by_name", "round_stage", "equity_percent",
+        "valuation_inr", "capital_allocation", "reference_code", "entry_date", "notes",
+        "created_by_id", "created_by_name", "created_at", "updated_at", "syncedAt"
+      ]
+    },
+    "VaultFinanceNoteRecord": {
+      "title": "VaultFinanceNoteRecord",
+      "description": "Admin-only durable private CFO/CEO finance note.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "author_id": { "type": "string", "maxLength": 80 },
+        "author_name": { "type": "string", "maxLength": 120 },
+        "author_role": { "type": "string", "maxLength": 40 },
+        "created_at": { "type": "string", "maxLength": 60 },
+        "updated_at": { "type": "string", "maxLength": 60 },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "title", "category", "content", "author_id", "author_name",
+        "author_role", "created_at", "updated_at", "syncedAt"
+      ]
+    },
+    "VaultOperationalRecord": {
+      "title": "VaultOperationalRecord",
+      "description": "Admin-only durable operational record (permissions, projects, tasks, departments, decisions, inquiries, recruitment, marketing, attendance, students, notifications, audit).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "table": {
+          "type": "string",
+          "enum": [
+            "role_permission_overrides",
+            "departments",
+            "projects",
+            "tasks",
+            "company_decisions",
+            "marketing_campaigns",
+            "attendance_logs",
+            "student_records",
+            "studio_inquiries",
+            "job_applications",
+            "notifications",
+            "audit_logs"
+          ]
+        },
+        "record": { "type": "object" },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "table", "record", "syncedAt"]
     }
   },
   "firestore": {
@@ -336,6 +477,26 @@
     "/testimonials/{testimonialId}": {
       "schema": { "$ref": "#/entities/Testimonial" },
       "description": "Client testimonials publicly visible only when verified by an admin."
+    },
+    "/vaultMeta/{docId}": {
+      "schema": { "$ref": "#/entities/VaultMeta" },
+      "description": "Admin-only cloud sync state metadata for the Executive Vault."
+    },
+    "/vaultStaff/{staffId}": {
+      "schema": { "$ref": "#/entities/VaultStaffRecord" },
+      "description": "Admin-only durable staff accounts and salted password hashes."
+    },
+    "/vaultFinance/{entryId}": {
+      "schema": { "$ref": "#/entities/VaultFinanceRecord" },
+      "description": "Admin-only durable finance ledger, GST invoices, and investment rounds."
+    },
+    "/vaultFinanceNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/VaultFinanceNoteRecord" },
+      "description": "Admin-only durable private CFO/CEO finance notes."
+    },
+    "/vaultRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/VaultOperationalRecord" },
+      "description": "Admin-only durable operational records for the Executive Vault."
     }
   }
 }

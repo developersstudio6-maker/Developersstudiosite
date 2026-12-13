@@ -110,6 +110,7 @@ export type WorkspaceNavId =
   | 'decisions'
   | 'team'
   | 'announcements'
+  | 'website'
   | 'permissions'
   | 'security';
 
@@ -2588,7 +2589,7 @@ export const GovernancePermissionsModule: React.FC<{
             <span>CEO Organization-Wide Role &amp; Permission Governance</span>
           </div>
           <p className="text-xs text-neutral-600">
-            Customize operational capabilities per role in real time. Hard-locked guardrails stay enforced: Finance &amp; Notes remain strictly CFO &amp; CEO only; Security Audit remains CEO, CTO, CFO, COO only; Final Hiring &amp; Leadership Approvals remain CEO only.
+            Customize operational capabilities for HR Manager and other non-CEO roles in real time (including &ldquo;Add &amp; Manage Team Members&rdquo; under Organization). Hard-locked guardrails stay permanently enforced: CEO permissions can never be changed or restricted; Finance &amp; Notes remain strictly CFO &amp; CEO only; Security Audit remains CEO, CTO, CFO, COO only; Leadership Appointments &amp; Final Hiring Approvals remain CEO only.
           </p>
         </div>
       </div>

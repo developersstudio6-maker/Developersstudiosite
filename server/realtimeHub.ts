@@ -196,6 +196,68 @@ export function registerAdminSseClient(
   res.on('close', cleanup);
 }
 
+// =============================================================================
+// PUBLIC WEBSITE REAL-TIME SSE HUB (Stats, Projects, Reviews, Arcade, Team)
+// =============================================================================
+interface PublicSiteSseClient {
+  res: Response;
+  heartbeatTimer: NodeJS.Timeout;
+}
+
+const publicSiteClients = new Set<PublicSiteSseClient>();
+const MAX_PUBLIC_SSE_CLIENTS = 500;
+
+export function broadcastSiteEvent(eventType: string, payload: unknown): void {
+  const msg = {
+    type: eventType,
+    payload,
+    timestamp: new Date().toISOString(),
+  };
+  for (const client of publicSiteClients) {
+    safeSendSse(client.res, msg);
+  }
+}
+
+export function registerPublicSiteSseClient(req: Request, res: Response): void {
+  if (publicSiteClients.size >= MAX_PUBLIC_SSE_CLIENTS) {
+    res.status(503).json({ error: 'Live stream busy. Please retry shortly.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const heartbeatTimer = setInterval(() => {
+    if (!res.writableEnded) {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        // ignore
+      }
+    }
+  }, 20_000);
+
+  const client: PublicSiteSseClient = { res, heartbeatTimer };
+  publicSiteClients.add(client);
+
+  safeSendSse(res, {
+    type: 'site:connected',
+    timestamp: new Date().toISOString(),
+  });
+
+  const cleanup = () => {
+    clearInterval(heartbeatTimer);
+    publicSiteClients.delete(client);
+  };
+
+  req.on('close', cleanup);
+  req.on('aborted', cleanup);
+  res.on('close', cleanup);
+}
+
 export function attachAdminRealtimeServer(
   httpServer: HttpServer,
   authenticateToken: TokenAuthenticator

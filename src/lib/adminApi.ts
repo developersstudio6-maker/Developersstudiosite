@@ -116,6 +116,7 @@ export interface VaultStatus {
   initialized: boolean;
   envOverrides: Record<'CEO' | 'CFO' | 'CTO' | 'COO', boolean>;
   activeExecutiveCount: number;
+  vaultRevision?: number;
 }
 
 export interface CompanyDecisionRecord {
@@ -303,6 +304,10 @@ export interface FinanceEntry {
   party_contact?: string;
   equity_or_terms?: string;
   paid_by_name?: string;
+  round_stage?: string;
+  equity_percent?: number;
+  valuation_inr?: number;
+  capital_allocation?: string;
   reference_code: string;
   entry_date: string;
   notes: string;
@@ -805,6 +810,10 @@ export const adminApi = {
       partyContact?: string;
       equityOrTerms?: string;
       paidByName?: string;
+      roundStage?: string;
+      equityPercent?: number;
+      valuationInr?: number;
+      capitalAllocation?: string;
       referenceCode?: string;
       entryDate?: string;
       notes?: string;
@@ -835,6 +844,10 @@ export const adminApi = {
       partyContact: string;
       equityOrTerms: string;
       paidByName: string;
+      roundStage: string;
+      equityPercent: number;
+      valuationInr: number;
+      capitalAllocation: string;
       notes: string;
     }>
   ) =>

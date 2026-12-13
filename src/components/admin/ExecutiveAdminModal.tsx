@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
   Bell,
   Clock,
+  Cloud,
+  CloudOff,
   FolderKanban,
   Gavel,
   Globe,
@@ -46,6 +49,8 @@ import {
   type VaultStatus,
 } from '../../lib/adminApi';
 import { STUDIO_CONTACT } from '../../data/studioData';
+import { isStudioAdmin } from '../../lib/firebase';
+import { backupVaultToFirestore } from '../../lib/vaultCloudSync';
 import { ExecutiveAuthScreen } from './ExecutiveAuthScreen';
 import {
   FinanceVaultModule,
@@ -64,6 +69,7 @@ import {
   ProjectsTasksModule,
   type WorkspaceNavId,
 } from './ExecutiveWorkspaceModules';
+import { WebsiteCmsModule } from './WebsiteCmsModule';
 
 const SECURITY_AUDIT_ROLES: ReadonlySet<ExecutiveRoleCode> = new Set(['CEO', 'CTO', 'CFO', 'COO']);
 const FINANCE_AUTHORIZED_ROLES: ReadonlySet<ExecutiveRoleCode> = new Set(['CEO', 'CFO']);
@@ -71,6 +77,8 @@ const FINANCE_AUTHORIZED_ROLES: ReadonlySet<ExecutiveRoleCode> = new Set(['CEO',
 interface ExecutiveAdminModalProps {
   open: boolean;
   session: ExecutiveSession | null;
+  firebaseUser: User | null;
+  onConnectCloudAdmin: () => Promise<User | null>;
   onSessionChange: (session: ExecutiveSession | null) => void;
   onClose: () => void;
   onOpenGoogleCms: () => void;
@@ -97,6 +105,8 @@ interface SidebarNavItem {
 export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
   open,
   session,
+  firebaseUser,
+  onConnectCloudAdmin,
   onSessionChange,
   onClose,
   onOpenGoogleCms,
@@ -108,6 +118,12 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [checkingAttendance, setCheckingAttendance] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<string | null>(null);
+  const cloudSyncTimerRef = useRef<number | null>(null);
+  const firebaseUserRef = useRef<User | null>(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
+  const isCloudAdminConnected = isStudioAdmin(firebaseUser);
 
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [staff, setStaff] = useState<SafeStaffAccount[]>([]);
@@ -273,6 +289,61 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
   // Unified real-time event handler (SSE + WebSocket)
   const sessionRef = useRef<ExecutiveSession | null>(session);
   sessionRef.current = session;
+
+  const scheduleCloudBackup = useCallback((immediate = false) => {
+    const fbUser = firebaseUserRef.current;
+    const activeSess = sessionRef.current;
+    if (!fbUser || !isStudioAdmin(fbUser) || !activeSess) return;
+
+    if (cloudSyncTimerRef.current !== null) {
+      window.clearTimeout(cloudSyncTimerRef.current);
+      cloudSyncTimerRef.current = null;
+    }
+
+    const run = async () => {
+      const currentFb = firebaseUserRef.current;
+      const currentSess = sessionRef.current;
+      if (!currentFb || !isStudioAdmin(currentFb) || !currentSess) return;
+      setCloudSyncing(true);
+      try {
+        const res = await backupVaultToFirestore({
+          user: currentFb,
+          execToken: currentSess.token,
+        });
+        if (res.action === 'backed_up') {
+          setLastCloudSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        }
+      } catch {
+        // Silent retry on next mutation or manual sync
+      } finally {
+        setCloudSyncing(false);
+      }
+    };
+
+    if (immediate) {
+      void run();
+    } else {
+      cloudSyncTimerRef.current = window.setTimeout(() => {
+        cloudSyncTimerRef.current = null;
+        void run();
+      }, 1200);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (cloudSyncTimerRef.current !== null) {
+        window.clearTimeout(cloudSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Automatically back up once when an admin session is active and Google Studio Admin is connected
+  useEffect(() => {
+    if (open && session && isCloudAdminConnected) {
+      scheduleCloudBackup(false);
+    }
+  }, [open, session, isCloudAdminConnected, scheduleCloudBackup]);
 
   const handleRealtimeEvent = useCallback(
     (msg: { type?: string; payload?: unknown; online?: OnlineExecutive[] }) => {
@@ -453,11 +524,15 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
           }
           break;
         }
+        case 'vault:changed': {
+          scheduleCloudBackup(false);
+          break;
+        }
         default:
           break;
       }
     },
-    [onSessionChange, onToast]
+    [onSessionChange, onToast, scheduleCloudBackup]
   );
 
   // Dual Real-Time Engine (SSE + Companion WebSocket)
@@ -713,6 +788,14 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
         badge: 0,
       },
       {
+        id: 'website',
+        label: 'Live Website CMS',
+        icon: Globe,
+        group: 'Governance',
+        show: session.user.roleCode === 'CEO',
+        badge: 0,
+      },
+      {
         id: 'permissions',
         label: 'Role Permissions',
         icon: SlidersHorizontal,
@@ -771,6 +854,8 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
     return (
       <ExecutiveAuthScreen
         status={vaultStatus}
+        firebaseUser={firebaseUser}
+        onConnectCloudAdmin={onConnectCloudAdmin}
         onAuthenticated={(next) => {
           onSessionChange(next);
           setActiveTab('overview');
@@ -778,12 +863,39 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
         }}
         onVaultBootstrapped={async () => {
           await loadStatus();
-          onToast('Executive accounts secured! Sign in with your username and password.');
+          onToast('Executive accounts ready! Sign in with your username and password.');
         }}
         onClose={onClose}
       />
     );
   }
+
+  const handleManualCloudSync = async () => {
+    setCloudSyncing(true);
+    try {
+      let fbUser = firebaseUser;
+      if (!fbUser || !isStudioAdmin(fbUser)) {
+        fbUser = await onConnectCloudAdmin();
+      }
+      if (!fbUser || !isStudioAdmin(fbUser)) {
+        onToast('Cloud Save requires Google Sign-in with developersstudios6@gmail.com.', 'error');
+        return;
+      }
+      const res = await backupVaultToFirestore({ user: fbUser, execToken: session.token });
+      if (res.action === 'backed_up') {
+        setLastCloudSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        onToast(
+          `Saved to Cloud (${res.staffCount || 0} accounts, ${res.financeCount || 0} finance entries). Persists across server restarts.`
+        );
+      } else {
+        onToast('Cloud Vault is up to date.');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Cloud Sync failed.', 'error');
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
 
   const refreshNow = async () => loadData(session);
 
@@ -965,13 +1077,51 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleManualCloudSync}
+              disabled={cloudSyncing}
+              title={
+                isCloudAdminConnected
+                  ? lastCloudSyncedAt
+                    ? `Cloud Vault synced at ${lastCloudSyncedAt}. Click to back up now.`
+                    : 'Connected to Firestore Cloud Vault. Click to sync now.'
+                  : 'Connect developersstudios6@gmail.com so passwords, balances, and records survive server restarts.'
+              }
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60 ${
+                isCloudAdminConnected
+                  ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                  : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+              }`}
+            >
+              {isCloudAdminConnected ? (
+                <Cloud className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-pulse' : ''}`} />
+              ) : (
+                <CloudOff className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {cloudSyncing
+                  ? 'Saving...'
+                  : isCloudAdminConnected
+                  ? lastCloudSyncedAt
+                    ? `Cloud Saved · ${lastCloudSyncedAt}`
+                    : 'Cloud Sync'
+                  : 'Enable Cloud Save'}
+              </span>
+            </button>
+
             {session.user.roleCode === 'CEO' && (
               <button
                 type="button"
-                onClick={onOpenGoogleCms}
-                className="hidden md:inline-flex min-h-[38px] items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F6F6F4] hover:bg-neutral-200/70 border border-neutral-200 text-xs font-semibold text-[#111111] cursor-pointer whitespace-nowrap"
+                onClick={() => setActiveTab('website')}
+                onDoubleClick={onOpenGoogleCms}
+                className={`hidden md:inline-flex min-h-[38px] items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                  activeTab === 'website'
+                    ? 'bg-[#D65F24] border-[#D65F24] text-white'
+                    : 'bg-[#F6F6F4] hover:bg-neutral-200/70 border-neutral-200 text-[#111111]'
+                }`}
               >
-                <Globe className="w-3.5 h-3.5 text-[#D65F24]" />
+                <Globe className={`w-3.5 h-3.5 ${activeTab === 'website' ? 'text-white' : 'text-[#D65F24]'}`} />
                 <span>Website CMS</span>
               </button>
             )}
@@ -1147,6 +1297,14 @@ export const ExecutiveAdminModal: React.FC<ExecutiveAdminModalProps> = ({
                 onMarkAllReadLocal={() =>
                   setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })))
                 }
+                onToast={onToast}
+              />
+            )}
+
+            {activeTab === 'website' && session.user.roleCode === 'CEO' && (
+              <WebsiteCmsModule
+                session={session}
+                firebaseUser={firebaseUser}
                 onToast={onToast}
               />
             )}

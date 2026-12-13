@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { authenticateSessionTokenForWs, createAdminVaultRouter } from './server/adminVault.ts';
+import { createSiteRouter, listSiteProjects } from './server/siteRouter.ts';
 import { attachAdminRealtimeServer } from './server/realtimeHub.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -21,6 +22,7 @@ app.use((_req, res, next) => {
 });
 app.use(express.json({ limit: '10mb' }));
 app.use('/api/admin', createAdminVaultRouter());
+app.use('/api/site', createSiteRouter());
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -208,19 +210,61 @@ async function getCatalogVectors(): Promise<Map<string, number[]>> {
   }
 }
 
+function mapProjectCategoryToService(
+  cat: 'Web' | 'Games' | 'IoT' | 'Mobile' | 'AI'
+): CatalogItem['serviceOption'] {
+  switch (cat) {
+    case 'Games':
+      return 'Game Development';
+    case 'IoT':
+      return 'IoT Systems';
+    case 'Mobile':
+      return 'App Development';
+    case 'AI':
+      return 'AI & Voice Solutions';
+    default:
+      return 'Website Development';
+  }
+}
+
+function getCombinedCatalog(): CatalogItem[] {
+  const dynamicProjects: CatalogItem[] = listSiteProjects().map((p) => ({
+    id: `live-proj-${p.id}`,
+    title: p.title,
+    category: `Live Portfolio · ${p.category}`,
+    serviceOption: mapProjectCategoryToService(p.category),
+    summary: p.summary,
+    stack: p.technologies.length > 0 ? p.technologies : ['React', 'TypeScript'],
+    deliverables: p.highlights.length > 0 ? p.highlights : ['Custom Studio Delivery'],
+    anchor: '#projects',
+    liveUrl: p.liveUrl,
+    embeddingText: `${p.title} ${p.category} ${p.summary} ${p.technologies.join(' ')} ${p.highlights.join(' ')}`,
+  }));
+  return [...dynamicProjects, ...STUDIO_CATALOG];
+}
+
+function scoreLexicalMatch(query: string, item: CatalogItem): number {
+  const tokens = query
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  if (tokens.length === 0) return 0.35;
+  const corpus = `${item.title} ${item.category} ${item.summary} ${item.stack.join(' ')} ${item.embeddingText}`.toLowerCase();
+  let hits = 0;
+  for (const tok of tokens) {
+    if (corpus.includes(tok)) hits += 1;
+  }
+  const ratio = hits / tokens.length;
+  return Math.min(0.95, 0.28 + ratio * 0.64);
+}
+
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'developers-studio-api' });
+  res.json({ ok: true, service: 'developers-studio-api', timestamp: new Date().toISOString() });
 });
 
 app.post('/api/smart-match', async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({
-        error: 'Smart Search is currently unavailable because GEMINI_API_KEY is not configured on the server.',
-      });
-      return;
-    }
-
     const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
     const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
     const imageMimeType =
@@ -238,6 +282,43 @@ app.post('/api/smart-match', async (req, res) => {
 
     if (rawQuery.length > 1000) {
       res.status(400).json({ error: 'Query must be under 1,000 characters.' });
+      return;
+    }
+
+    const combinedCatalog = getCombinedCatalog();
+
+    // Resilient server-side lexical matcher if GEMINI_API_KEY is not configured (for text queries)
+    const runLexicalFallback = () => {
+      const ranked = combinedCatalog
+        .map((item) => {
+          const similarity = scoreLexicalMatch(rawQuery || 'digital product web app game iot ai', item);
+          const matchPercent = Math.max(24, Math.min(96, Math.round(similarity * 100)));
+          return {
+            id: item.id,
+            title: item.title,
+            category: item.category,
+            serviceOption: item.serviceOption,
+            summary: item.summary,
+            stack: item.stack,
+            deliverables: item.deliverables,
+            anchor: item.anchor,
+            liveUrl: item.liveUrl,
+            similarity: Number(similarity.toFixed(4)),
+            matchPercent,
+          };
+        })
+        .sort((a, b) => b.similarity - a.similarity)
+        .slice(0, 4);
+
+      res.json({
+        model: 'studio-server-matcher',
+        modality: rawQuery && imageBase64 ? 'multimodal' : imageBase64 ? 'image' : 'text',
+        matches: ranked,
+      });
+    };
+
+    if (!process.env.GEMINI_API_KEY) {
+      runLexicalFallback();
       return;
     }
 
@@ -259,47 +340,55 @@ app.post('/api/smart-match', async (req, res) => {
       });
     }
 
-    const [catalogVectors, queryEmbeddingRes] = await Promise.all([
-      getCatalogVectors(),
-      ai.models.embedContent({
+    try {
+      const [catalogVectors, queryEmbeddingRes] = await Promise.all([
+        getCatalogVectors(),
+        ai.models.embedContent({
+          model: 'gemini-embedding-2',
+          contents: parts.length === 1 ? parts[0] : parts,
+        }),
+      ]);
+
+      const queryVector = queryEmbeddingRes.embeddings?.[0]?.values;
+      if (!queryVector || queryVector.length === 0) {
+        runLexicalFallback();
+        return;
+      }
+
+      const ranked = combinedCatalog
+        .map((item) => {
+          const vec = catalogVectors.get(item.id);
+          const similarity = vec
+            ? cosineSimilarity(queryVector, vec)
+            : rawQuery
+            ? scoreLexicalMatch(rawQuery, item) * 0.85
+            : 0.45;
+          const matchPercent = Math.max(12, Math.min(99, Math.round(similarity * 100)));
+          return {
+            id: item.id,
+            title: item.title,
+            category: item.category,
+            serviceOption: item.serviceOption,
+            summary: item.summary,
+            stack: item.stack,
+            deliverables: item.deliverables,
+            anchor: item.anchor,
+            liveUrl: item.liveUrl,
+            similarity: Number(similarity.toFixed(4)),
+            matchPercent,
+          };
+        })
+        .sort((a, b) => b.similarity - a.similarity)
+        .slice(0, 4);
+
+      res.json({
         model: 'gemini-embedding-2',
-        contents: parts.length === 1 ? parts[0] : parts,
-      }),
-    ]);
-
-    const queryVector = queryEmbeddingRes.embeddings?.[0]?.values;
-    if (!queryVector || queryVector.length === 0) {
-      res.status(502).json({ error: 'Could not compute embedding for your query. Please try again.' });
-      return;
+        modality: rawQuery && imageBase64 ? 'multimodal' : imageBase64 ? 'image' : 'text',
+        matches: ranked,
+      });
+    } catch {
+      runLexicalFallback();
     }
-
-    const ranked = STUDIO_CATALOG.map((item) => {
-      const vec = catalogVectors.get(item.id) || [];
-      const similarity = cosineSimilarity(queryVector, vec);
-      // Map typical cosine range (~0.25..0.85) cleanly into an intuitive percentage while preserving exact ordering
-      const matchPercent = Math.max(12, Math.min(99, Math.round(similarity * 100)));
-      return {
-        id: item.id,
-        title: item.title,
-        category: item.category,
-        serviceOption: item.serviceOption,
-        summary: item.summary,
-        stack: item.stack,
-        deliverables: item.deliverables,
-        anchor: item.anchor,
-        liveUrl: item.liveUrl,
-        similarity: Number(similarity.toFixed(4)),
-        matchPercent,
-      };
-    })
-      .sort((a, b) => b.similarity - a.similarity)
-      .slice(0, 4);
-
-    res.json({
-      model: 'gemini-embedding-2',
-      modality: rawQuery && imageBase64 ? 'multimodal' : imageBase64 ? 'image' : 'text',
-      matches: ranked,
-    });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unexpected server error';
     console.error('Smart match error:', message);

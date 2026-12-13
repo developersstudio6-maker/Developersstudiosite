@@ -19,13 +19,12 @@ import {
   WHY_CHOOSE_US,
   WORK_PROCESS_STEPS,
 } from '../data/studioData';
-import {
-  createTestimonial,
-  type TestimonialRecord,
-} from '../lib/firebase';
+import type { TestimonialRecord } from '../lib/firebase';
+import { siteApi, type PublicTeamMemberRecord } from '../lib/siteApi';
 
 interface AgencyNarrativeSectionsProps {
   testimonials: TestimonialRecord[];
+  liveTeam?: PublicTeamMemberRecord[];
   user: User | null;
   isAdmin: boolean;
   onRequestSignIn: () => Promise<void>;
@@ -37,6 +36,7 @@ const PROCESS_ICONS = [Compass, PenTool, Code2, Rocket];
 
 export const AgencyNarrativeSections: React.FC<AgencyNarrativeSectionsProps> = ({
   testimonials,
+  liveTeam = [],
   user,
   isAdmin,
   onRequestSignIn,
@@ -70,15 +70,16 @@ export const AgencyNarrativeSections: React.FC<AgencyNarrativeSectionsProps> = (
 
     setSubmittingReview(true);
     try {
-      await createTestimonial({
-        userId: user.uid,
-        clientName: clientName.trim(),
-        clientRole: clientRole.trim(),
-        projectCategory,
-        feedback: feedback.trim(),
-        rating,
-        verified: isAdmin,
-      });
+      await siteApi.submitTestimonial(
+        {
+          clientName: clientName.trim(),
+          clientRole: clientRole.trim(),
+          projectCategory,
+          feedback: feedback.trim(),
+          rating,
+        },
+        user
+      );
       setClientName('');
       setClientRole('');
       setFeedback('');
@@ -96,6 +97,39 @@ export const AgencyNarrativeSections: React.FC<AgencyNarrativeSectionsProps> = (
       setSubmittingReview(false);
     }
   };
+
+  // Merge live server-bound team roster with authentic leadership portraits & social links
+  const displayedTeam = React.useMemo(() => {
+    if (!liveTeam || liveTeam.length === 0) return LEADERSHIP_TEAM;
+    const byName = new Map(LEADERSHIP_TEAM.map((m) => [m.name.toLowerCase(), m]));
+    const byRole = new Map<string, (typeof LEADERSHIP_TEAM)[number]>([
+      ['CEO', LEADERSHIP_TEAM[0]],
+      ['CTO', LEADERSHIP_TEAM[1]],
+      ['COO', LEADERSHIP_TEAM[2]],
+      ['CFO', LEADERSHIP_TEAM[3]],
+    ]);
+
+    const merged = liveTeam.map((srv) => {
+      const staticMatch =
+        byName.get(srv.fullName.toLowerCase()) ||
+        (srv.seniorityRank <= 4 ? byRole.get(srv.roleCode) : undefined);
+
+      return {
+        id: srv.id,
+        name: srv.fullName || staticMatch?.name || 'Team Member',
+        designation: srv.title || staticMatch?.designation || srv.roleCode,
+        bio: srv.bio || staticMatch?.bio || `${srv.title || srv.roleCode} at DEVELOPERS STUDIO.`,
+        focus:
+          srv.skills && srv.skills.length > 0
+            ? srv.skills.slice(0, 3).join(' · ')
+            : staticMatch?.focus || srv.department || 'Product Engineering',
+        photoUrl: staticMatch?.photoUrl || '',
+        socials: staticMatch?.socials || [],
+      };
+    });
+
+    return merged.length > 0 ? merged : LEADERSHIP_TEAM;
+  }, [liveTeam]);
 
   return (
     <>
@@ -278,18 +312,29 @@ export const AgencyNarrativeSections: React.FC<AgencyNarrativeSectionsProps> = (
           </div>
 
           <div className="flex overflow-x-auto snap-x snap-mandatory no-scrollbar gap-4 -mx-4 px-4 pb-2 md:mx-0 md:px-0 md:pb-0 md:grid md:grid-cols-2 md:gap-6">
-            {LEADERSHIP_TEAM.map((member) => (
+            {displayedTeam.map((member) => (
               <article
                 key={member.id}
                 className="min-w-[84vw] sm:min-w-[340px] md:min-w-0 snap-start shrink-0 md:shrink bg-[#F8F7F5] rounded-2xl border border-neutral-200 p-5 sm:p-7 flex flex-col sm:flex-row items-start gap-4 sm:gap-6 hover:border-[#D65F24]/60 transition-colors"
               >
-                <div className="w-20 h-20 sm:w-32 sm:h-32 rounded-2xl overflow-hidden border border-neutral-200 bg-neutral-200 shrink-0">
-                  <img
-                    src={member.photoUrl}
-                    alt={`${member.name} — ${member.designation} at DEVELOPERS STUDIO`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
+                <div className="w-20 h-20 sm:w-32 sm:h-32 rounded-2xl overflow-hidden border border-neutral-200 bg-[#111111] shrink-0 flex items-center justify-center">
+                  {member.photoUrl ? (
+                    <img
+                      src={member.photoUrl}
+                      alt={`${member.name} — ${member.designation} at DEVELOPERS STUDIO`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span className="font-serif text-2xl sm:text-3xl font-bold text-[#D65F24]">
+                      {member.name
+                        .split(' ')
+                        .map((p) => p[0])
+                        .join('')
+                        .slice(0, 2)
+                        .toUpperCase()}
+                    </span>
+                  )}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-[#D65F24]">{member.designation}</div>

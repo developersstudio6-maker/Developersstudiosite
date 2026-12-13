@@ -15,12 +15,8 @@ import {
   Shield,
   Award,
 } from 'lucide-react';
-import {
-  fetchLeaderboard,
-  submitLeaderboardScore,
-  type GameId,
-  type LeaderboardRecord,
-} from '../../lib/firebase';
+import type { GameId, LeaderboardRecord } from '../../lib/firebase';
+import { siteApi } from '../../lib/siteApi';
 import { ARCADE_GAMES } from '../../data/studioData';
 import { ThreeArcadeController, type ArcadeHudSnapshot } from './threeArcadeEngine';
 import { arcadeAudio } from './soundEffects';
@@ -28,6 +24,7 @@ import { arcadeAudio } from './soundEffects';
 interface ArcadeShowcaseProps {
   activeGameId: GameId;
   onSelectGame: (gameId: GameId) => void;
+  liveLeaderboard?: LeaderboardRecord[];
   user: User | null;
   onRequestSignIn: () => Promise<void>;
   onToast: (message: string, tone?: 'success' | 'error') => void;
@@ -36,6 +33,7 @@ interface ArcadeShowcaseProps {
 export const ArcadeShowcase: React.FC<ArcadeShowcaseProps> = ({
   activeGameId,
   onSelectGame,
+  liveLeaderboard,
   user,
   onRequestSignIn,
   onToast,
@@ -82,11 +80,11 @@ export const ArcadeShowcase: React.FC<ArcadeShowcaseProps> = ({
     controllerRef.current?.switchGame(activeGameId);
   }, [activeGameId]);
 
-  // Load Firestore leaderboard per game
+  // Load live server + Firestore merged leaderboard per game
   const loadBoard = async (gid: GameId) => {
     setLoadingBoard(true);
     try {
-      const rows = await fetchLeaderboard(gid);
+      const rows = await siteApi.getLeaderboard(gid);
       setLeaderboard(rows);
     } catch {
       setLeaderboard([]);
@@ -98,6 +96,12 @@ export const ArcadeShowcase: React.FC<ArcadeShowcaseProps> = ({
   useEffect(() => {
     loadBoard(activeGameId);
   }, [activeGameId]);
+
+  useEffect(() => {
+    if (liveLeaderboard && liveLeaderboard.length > 0) {
+      setLeaderboard(liveLeaderboard);
+    }
+  }, [liveLeaderboard]);
 
   // Keyboard gameplay controls (scoped cleanly so typing in forms never triggers gameplay)
   useEffect(() => {
@@ -170,14 +174,20 @@ export const ArcadeShowcase: React.FC<ArcadeShowcaseProps> = ({
     }
     setSavingScore(true);
     try {
-      const res = await submitLeaderboardScore({
-        userId: user.uid,
-        playerName: user.displayName || user.email?.split('@')[0] || 'Studio Player',
-        gameId: activeGameId,
-        score: hud.score,
-      });
+      const res = await siteApi.submitArcadeScore(
+        {
+          playerName: user.displayName || user.email?.split('@')[0] || 'Studio Player',
+          gameId: activeGameId,
+          score: hud.score,
+        },
+        user
+      );
       setScoreSaved(true);
-      await loadBoard(activeGameId);
+      if (Array.isArray(res.entries) && res.entries.length > 0) {
+        setLeaderboard(res.entries);
+      } else {
+        await loadBoard(activeGameId);
+      }
       if (res.saved) {
         onToast(`New personal best (${res.bestScore.toLocaleString()}) saved to the ${activeMeta.title} leaderboard!`);
       } else {

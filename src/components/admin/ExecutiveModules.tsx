@@ -25,6 +25,7 @@ import {
   Briefcase,
   Loader2,
   Check,
+  Landmark,
 } from 'lucide-react';
 import {
   ALL_ROLES,
@@ -42,6 +43,7 @@ import {
   type StudioInquiry,
 } from '../../lib/adminApi';
 import { STUDIO_CONTACT } from '../../data/studioData';
+import { InvestmentTrackingModal } from './InvestmentTrackingModal';
 
 type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP';
 
@@ -845,6 +847,8 @@ export const FinanceVaultModule: React.FC<{
   } | null>(null);
 
   const [receiptEntry, setReceiptEntry] = useState<FinanceEntry | null>(null);
+  const [investmentModalOpen, setInvestmentModalOpen] = useState(false);
+  const [editingInvestment, setEditingInvestment] = useState<FinanceEntry | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [statusDrafts, setStatusDrafts] = useState<Record<string, FinanceEntry['payment_status']>>({});
   const [busy, setBusy] = useState(false);
@@ -981,17 +985,41 @@ export const FinanceVaultModule: React.FC<{
     });
   }, [entries, search, typeFilter, statusFilter]);
 
+  const investmentRounds = useMemo(
+    () => entries.filter((e) => e.entry_type === 'investment'),
+    [entries]
+  );
+
+  const investmentTotals = useMemo(() => {
+    let raised = 0;
+    let totalEquity = 0;
+    let latestValuation = 0;
+    for (const inv of investmentRounds) {
+      if (inv.payment_status === 'paid' || inv.payment_status === 'approved') {
+        raised += Number(inv.amount_inr) || 0;
+      }
+      totalEquity += Number(inv.equity_percent) || 0;
+      if ((Number(inv.valuation_inr) || 0) > latestValuation) {
+        latestValuation = Number(inv.valuation_inr) || 0;
+      }
+    }
+    return {
+      raised,
+      totalEquity: Math.min(100, Math.round(totalEquity * 100) / 100),
+      founderRetained: Math.max(0, Math.round((100 - totalEquity) * 100) / 100),
+      latestValuation,
+      count: investmentRounds.length,
+    };
+  }, [investmentRounds]);
+
   const applyQuickPreset = (preset: 'investment' | 'company_expense' | 'paid_others' | 'client' | 'targeto' | 'payroll') => {
-    setShowAdd(true);
     if (preset === 'investment') {
-      setEntryType('investment');
-      setPaidFor('Investor / Founder Capital');
-      setCategory('Capital Investment');
-      setFundingSource('Founder / Angel Investment');
-      setGstRate(0);
-      setPaymentMethod('Bank Transfer (NEFT/IMPS)');
-      setPaymentStatus('paid');
-    } else if (preset === 'company_expense') {
+      setEditingInvestment(null);
+      setInvestmentModalOpen(true);
+      return;
+    }
+    setShowAdd(true);
+    if (preset === 'company_expense') {
       setEntryType('expense');
       setPaidFor('Our Company (DEVELOPERS STUDIO)');
       setCategory('Company Operations / Tools');
@@ -1108,6 +1136,11 @@ export const FinanceVaultModule: React.FC<{
   };
 
   const startEdit = (e: FinanceEntry) => {
+    if (e.entry_type === 'investment') {
+      setEditingInvestment(e);
+      setInvestmentModalOpen(true);
+      return;
+    }
     setEditingEntry(e);
     setEditDraft({
       entryType: e.entry_type,
@@ -1266,6 +1299,10 @@ export const FinanceVaultModule: React.FC<{
       'Party / Investor Name',
       'Party Contact',
       'Funding Source',
+      'Round Stage',
+      'Equity (%)',
+      'Valuation (INR)',
+      'Capital Allocation',
       'Equity / Terms',
       'Paid By',
       'Party GSTIN',
@@ -1292,6 +1329,10 @@ export const FinanceVaultModule: React.FC<{
       e.party_name,
       e.party_contact || '',
       e.funding_source || '',
+      e.round_stage || '',
+      e.equity_percent ?? 0,
+      e.valuation_inr ?? 0,
+      e.capital_allocation || '',
       e.equity_or_terms || '',
       e.paid_by_name || '',
       e.party_gstin || '',
@@ -1365,6 +1406,19 @@ export const FinanceVaultModule: React.FC<{
               <span>Export CSV</span>
             </button>
           )}
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingInvestment(null);
+                setInvestmentModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#111111] hover:bg-neutral-800 text-white text-xs font-bold cursor-pointer"
+            >
+              <Landmark className="w-4 h-4 text-[#D65F24]" />
+              <span>Log Investment Round</span>
+            </button>
+          )}
           {canSubmit && (
             <button
               type="button"
@@ -1433,6 +1487,141 @@ export const FinanceVaultModule: React.FC<{
               GST: {formatCurrency(summary.netGstPayable, currency, fxRates)}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Dedicated External Investment, Equity Rounds & Capital Allocation Panel */}
+      {canViewFull && (
+        <div className="rounded-2xl bg-white border border-neutral-200 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center">
+                <Landmark className="w-4 h-4 text-indigo-700" />
+              </div>
+              <div>
+                <h4 className="font-serif text-base font-bold text-[#111111]">
+                  Investments, Equity Rounds &amp; Capital Allocation ({investmentTotals.count})
+                </h4>
+                <p className="text-[11px] text-neutral-500">
+                  Track external investors, founder capital, equity dilution, valuations, and audited allocation splits.
+                </p>
+              </div>
+            </div>
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingInvestment(null);
+                  setInvestmentModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#111111] hover:bg-[#D65F24] text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Log Investment Round</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-xl bg-[#F8F7F5] border border-neutral-200/80 p-3">
+              <div className="text-[10px] font-semibold text-neutral-500 uppercase">Total Capital Raised</div>
+              <div className="font-mono text-base font-bold text-indigo-700 mt-0.5 tabular-nums">
+                {formatCurrency(investmentTotals.raised, currency, fxRates)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#F8F7F5] border border-neutral-200/80 p-3">
+              <div className="text-[10px] font-semibold text-neutral-500 uppercase">Equity Allocated</div>
+              <div className="font-mono text-base font-bold text-[#D65F24] mt-0.5 tabular-nums">
+                {investmentTotals.totalEquity}%
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#F8F7F5] border border-neutral-200/80 p-3">
+              <div className="text-[10px] font-semibold text-neutral-500 uppercase">Founder Equity Retained</div>
+              <div className="font-mono text-base font-bold text-emerald-700 mt-0.5 tabular-nums">
+                {investmentTotals.founderRetained}%
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#F8F7F5] border border-neutral-200/80 p-3">
+              <div className="text-[10px] font-semibold text-neutral-500 uppercase">Peak Valuation</div>
+              <div className="font-mono text-base font-bold text-[#111111] mt-0.5 tabular-nums">
+                {investmentTotals.latestValuation > 0
+                  ? formatCurrency(investmentTotals.latestValuation, currency, fxRates)
+                  : '—'}
+              </div>
+            </div>
+          </div>
+
+          {investmentRounds.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {investmentRounds.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="rounded-xl bg-[#FAF9F7] border border-neutral-200 p-3.5 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-bold text-[#111111]">{inv.title}</span>
+                        {(inv.round_stage || inv.funding_source) && (
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                            {inv.round_stage || inv.funding_source}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-neutral-600 mt-0.5">
+                        Investor: <strong>{inv.party_name}</strong> · {inv.entry_date}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono text-sm font-bold text-indigo-700 tabular-nums">
+                        {formatCurrency(inv.amount_inr, currency, fxRates)}
+                      </div>
+                      {(inv.equity_percent ?? 0) > 0 && (
+                        <div className="font-mono text-[10px] font-semibold text-[#D65F24] tabular-nums">
+                          {inv.equity_percent}% equity
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {inv.capital_allocation && (
+                    <div className="text-[11px] text-neutral-600 bg-white rounded-lg border border-neutral-200/70 px-2.5 py-1.5">
+                      <span className="font-semibold text-[#111111]">Allocation:</span> {inv.capital_allocation}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-neutral-500">
+                    <span>
+                      {(inv.valuation_inr ?? 0) > 0
+                        ? `Valuation: ${formatCurrency(inv.valuation_inr || 0, currency, fxRates)}`
+                        : inv.equity_or_terms || inv.payment_method}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setReceiptEntry(inv)}
+                        className="px-2 py-1 rounded-lg bg-white border border-neutral-200 hover:border-[#D65F24] text-[10px] font-bold text-neutral-700 cursor-pointer"
+                      >
+                        Receipt
+                      </button>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingInvestment(inv);
+                            setInvestmentModalOpen(true);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white border border-neutral-200 hover:border-[#D65F24] text-[10px] font-bold text-neutral-700 cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -2917,6 +3106,24 @@ export const FinanceVaultModule: React.FC<{
           </div>
         </div>
       )}
+
+      {/* Dedicated CFO & CEO Investment Tracking Modal */}
+      {canManage && (
+        <InvestmentTrackingModal
+          open={investmentModalOpen}
+          session={session}
+          editingEntry={editingInvestment}
+          onClose={() => {
+            setInvestmentModalOpen(false);
+            setEditingInvestment(null);
+          }}
+          onSaved={(entry) => {
+            onEntryUpsert(entry);
+            void onRefresh();
+          }}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 };
@@ -3481,6 +3688,18 @@ export const TeamSkillsModule: React.FC<{
 
       {showAdd && (isCeo || canManageNonLead) && (
         <form onSubmit={handleCreate} className="rounded-2xl bg-white border border-neutral-200 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-[#111111]">
+              {isCeo
+                ? 'Add Leadership or Team Member (CEO Full Authority)'
+                : 'Add Team Member (HR / Authorized Non-Leadership Access)'}
+            </div>
+            <span className="text-[11px] text-neutral-500">
+              {isCeo
+                ? 'CEO permissions remain permanently locked.'
+                : 'Can add Developer, Designer, or Team Member. CEO & Leadership roles remain CEO-only.'}
+            </span>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
               type="text"

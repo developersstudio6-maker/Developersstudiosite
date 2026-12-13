@@ -3,18 +3,17 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { CheckCircle2, AlertCircle, X } from 'lucide-react';
 import {
   auth,
-  fetchCustomProjects,
-  fetchSiteStats,
-  fetchVerifiedTestimonials,
   isStudioAdmin,
   logOut,
   signInWithGoogle,
   type CustomProjectRecord,
   type GameId,
+  type LeaderboardRecord,
   type ServiceType,
   type SiteStatsRecord,
   type TestimonialRecord,
 } from './lib/firebase';
+import { siteApi, type PublicTeamMemberRecord } from './lib/siteApi';
 import { NavbarAndTopBar } from './components/NavbarAndTopBar';
 import { HeroAndStats } from './components/HeroAndStats';
 import { ServicesAndIot } from './components/ServicesAndIot';
@@ -27,6 +26,7 @@ import { QuickInquiryDrawer, type InquiryPanelTab } from './components/ProjectIn
 import { StudioPortalDrawer } from './components/StudioPortalDrawer';
 import { ExecutiveAdminModal } from './components/admin/ExecutiveAdminModal';
 import type { ExecutiveSession } from './lib/adminApi';
+import { autoReconcileVaultWithCloud } from './lib/vaultCloudSync';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -35,6 +35,12 @@ export default function App() {
   const [siteStats, setSiteStats] = useState<SiteStatsRecord | null>(null);
   const [customProjects, setCustomProjects] = useState<CustomProjectRecord[]>([]);
   const [testimonials, setTestimonials] = useState<TestimonialRecord[]>([]);
+  const [liveTeam, setLiveTeam] = useState<PublicTeamMemberRecord[]>([]);
+  const [leaderboards, setLeaderboards] = useState<Record<GameId, LeaderboardRecord[]>>({
+    'velocity-drift': [],
+    'starforge-interceptor': [],
+    'cyber-runner': [],
+  });
 
   const [activeArcadeGame, setActiveArcadeGame] = useState<GameId>('velocity-drift');
   const [prefilledService, setPrefilledService] = useState<ServiceType>('Website Development');
@@ -63,25 +69,82 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const loadPublicFirestoreData = useCallback(async () => {
-    const [stats, projects, reviews] = await Promise.all([
-      fetchSiteStats(),
-      fetchCustomProjects(),
-      fetchVerifiedTestimonials(),
-    ]);
-    setSiteStats(stats);
-    setCustomProjects(projects);
-    setTestimonials(reviews);
+  const loadPublicSiteData = useCallback(async () => {
+    try {
+      const boot = await siteApi.getBootstrap();
+      setSiteStats(boot.stats);
+      setCustomProjects(boot.projects);
+      setTestimonials(boot.testimonials);
+      setLiveTeam(boot.team);
+      setLeaderboards(boot.leaderboards);
+    } catch {
+      // Non-fatal: static defaults remain visible while server reconnects
+    }
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
+    const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
     });
-    loadPublicFirestoreData();
-    return () => unsub();
-  }, [loadPublicFirestoreData]);
+    void loadPublicSiteData();
+
+    const unsubStream = siteApi.subscribeStream((evt) => {
+      if (evt.type === 'site:stats_updated' && evt.payload?.stats) {
+        setSiteStats(evt.payload.stats as SiteStatsRecord);
+      } else if (evt.type === 'site:projects_updated' && Array.isArray(evt.payload?.projects)) {
+        setCustomProjects(evt.payload.projects as CustomProjectRecord[]);
+      } else if (evt.type === 'site:testimonial_updated' && Array.isArray(evt.payload?.testimonials)) {
+        setTestimonials(evt.payload.testimonials as TestimonialRecord[]);
+      } else if (evt.type === 'site:team_updated' && Array.isArray(evt.payload?.team)) {
+        setLiveTeam(evt.payload.team as PublicTeamMemberRecord[]);
+      } else if (
+        evt.type === 'site:leaderboard_updated' &&
+        typeof evt.payload?.gameId === 'string' &&
+        Array.isArray(evt.payload?.entries)
+      ) {
+        const gid = evt.payload.gameId as GameId;
+        const entries = evt.payload.entries as LeaderboardRecord[];
+        setLeaderboards((prev) => ({ ...prev, [gid]: entries }));
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      unsubStream();
+    };
+  }, [loadPublicSiteData]);
+
+  // Automatically restore Executive Vault & Public Site CMS from Firestore if the server restarted fresh
+  useEffect(() => {
+    if (!authReady || !user || !isStudioAdmin(user)) return;
+    let active = true;
+    autoReconcileVaultWithCloud(user)
+      .then((result) => {
+        if (!active) return;
+        if (result.action === 'restored') {
+          showToast(
+            `Cloud Vault restored (${result.staffCount || 0} accounts, ${result.financeCount || 0} finance records).`
+          );
+        }
+      })
+      .catch(() => {
+        // Non-fatal: user can still trigger sync manually inside Admin Dashboard
+      });
+
+    siteApi
+      .syncFirestorePublicCollectionsToServer(user)
+      .then(() => {
+        if (active) void loadPublicSiteData();
+      })
+      .catch(() => {
+        // Non-fatal background reconciliation
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, user, showToast, loadPublicSiteData]);
 
   const handleSignIn = useCallback(async (): Promise<User | null> => {
     try {
@@ -216,6 +279,7 @@ export default function App() {
         <ArcadeShowcase
           activeGameId={activeArcadeGame}
           onSelectGame={setActiveArcadeGame}
+          liveLeaderboard={leaderboards[activeArcadeGame]}
           user={user}
           onRequestSignIn={async () => {
             await handleSignIn();
@@ -225,12 +289,13 @@ export default function App() {
 
         <AgencyNarrativeSections
           testimonials={testimonials}
+          liveTeam={liveTeam}
           user={user}
           isAdmin={admin}
           onRequestSignIn={async () => {
             await handleSignIn();
           }}
-          onRefreshTestimonials={loadPublicFirestoreData}
+          onRefreshTestimonials={loadPublicSiteData}
           onToast={showToast}
         />
 
@@ -266,13 +331,15 @@ export default function App() {
         customProjects={customProjects}
         onClose={() => setPortalOpen(false)}
         onSignOut={handleSignOut}
-        onRefreshPublicData={loadPublicFirestoreData}
+        onRefreshPublicData={loadPublicSiteData}
         onToast={showToast}
       />
 
       <ExecutiveAdminModal
         open={execAdminOpen}
         session={execSession}
+        firebaseUser={user}
+        onConnectCloudAdmin={handleSignIn}
         onSessionChange={setExecSession}
         onClose={() => setExecAdminOpen(false)}
         onOpenGoogleCms={handleOpenGoogleCms}

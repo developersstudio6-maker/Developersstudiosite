@@ -337,6 +337,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<ExecutiveRoleCode, PermissionKey[]
 
 // Configurable permissions that CEO may toggle per non-CEO role in Organization Settings
 export const CONFIGURABLE_PERMISSIONS: Array<{ key: PermissionKey; label: string; group: string }> = [
+  { key: 'staff.manage_non_leadership', label: 'Add & Manage Team Members (Non-Leadership)', group: 'Organization' },
   { key: 'projects.manage', label: 'Create & Manage Projects', group: 'Projects & Tasks' },
   { key: 'tasks.manage', label: 'Create & Assign Tasks', group: 'Projects & Tasks' },
   { key: 'recruitment.view', label: 'View Job Applications', group: 'Recruitment' },

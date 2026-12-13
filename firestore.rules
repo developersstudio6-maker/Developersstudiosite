@@ -288,5 +288,196 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'feedback', 'rating', 'clientRole', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(testimonialId);
     }
+
+    // --- Executive Vault Cloud Persistence Validators (Strictly Studio Admin Only) ---
+    function isValidVaultMeta(data) {
+      return data.keys().hasAll(['claimed', 'vaultRevision', 'syncedBy', 'staffCount', 'financeCount', 'updatedAt'])
+        && data.keys().hasOnly(['claimed', 'vaultRevision', 'syncedBy', 'staffCount', 'financeCount', 'updatedAt'])
+        && data.claimed is bool
+        && data.vaultRevision is number && data.vaultRevision >= 0 && data.vaultRevision <= 1000000000
+        && data.syncedBy is string && data.syncedBy.size() >= 1 && data.syncedBy.size() <= 128
+        && data.staffCount is number && data.staffCount >= 0 && data.staffCount <= 10000
+        && data.financeCount is number && data.financeCount >= 0 && data.financeCount <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVaultStaff(data, staffId) {
+      return data.keys().hasAll([
+          'id', 'username', 'full_name', 'role_code', 'title', 'seniority_rank',
+          'department', 'email', 'phone', 'skills', 'compensation_note', 'bio',
+          'status', 'password_hash', 'created_at', 'updated_at', 'last_login_at', 'syncedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'username', 'full_name', 'role_code', 'title', 'seniority_rank',
+          'department', 'email', 'phone', 'skills', 'compensation_note', 'bio',
+          'status', 'password_hash', 'created_at', 'updated_at', 'last_login_at', 'syncedAt'
+        ])
+        && data.id is string && data.id == staffId && isValidId(data.id)
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 60
+        && data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120
+        && data.role_code is string && data.role_code.size() >= 2 && data.role_code.size() <= 40
+        && data.title is string && data.title.size() <= 120
+        && data.seniority_rank is number && data.seniority_rank >= 1 && data.seniority_rank <= 20
+        && data.department is string && data.department.size() <= 100
+        && data.email is string && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 30
+        && data.skills is list && data.skills.size() <= 50
+        && data.compensation_note is string && data.compensation_note.size() <= 200
+        && data.bio is string && data.bio.size() <= 500
+        && data.status is string && data.status in ['active', 'inactive']
+        && data.password_hash is string && data.password_hash.size() >= 10 && data.password_hash.size() <= 260
+        && data.created_at is string && data.created_at.size() <= 60
+        && data.updated_at is string && data.updated_at.size() <= 60
+        && data.last_login_at is string && data.last_login_at.size() <= 60
+        && data.syncedAt is timestamp;
+    }
+
+    function isValidVaultFinance(data, entryId) {
+      return data.keys().hasAll([
+          'id', 'entry_type', 'title', 'category', 'party_name', 'amount_inr', 'subtotal_inr',
+          'gst_rate', 'gst_amount_inr', 'payment_status', 'payment_method', 'invoice_number',
+          'party_gstin', 'due_date', 'bank_account', 'paid_for', 'funding_source', 'project_name',
+          'party_contact', 'equity_or_terms', 'paid_by_name', 'round_stage', 'equity_percent',
+          'valuation_inr', 'capital_allocation', 'reference_code', 'entry_date', 'notes',
+          'created_by_id', 'created_by_name', 'created_at', 'updated_at', 'syncedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'entry_type', 'title', 'category', 'party_name', 'amount_inr', 'subtotal_inr',
+          'gst_rate', 'gst_amount_inr', 'payment_status', 'payment_method', 'invoice_number',
+          'party_gstin', 'due_date', 'bank_account', 'paid_for', 'funding_source', 'project_name',
+          'party_contact', 'equity_or_terms', 'paid_by_name', 'round_stage', 'equity_percent',
+          'valuation_inr', 'capital_allocation', 'reference_code', 'entry_date', 'notes',
+          'created_by_id', 'created_by_name', 'created_at', 'updated_at', 'syncedAt'
+        ])
+        && data.id is string && data.id == entryId && isValidId(data.id)
+        && data.entry_type is string && data.entry_type in ['income', 'expense', 'invoice', 'payroll', 'targeto_revenue', 'investment', 'paid_for_others']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category.size() <= 100
+        && data.party_name is string && data.party_name.size() >= 1 && data.party_name.size() <= 140
+        && data.amount_inr is number && data.amount_inr >= 0 && data.amount_inr <= 100000000000
+        && data.subtotal_inr is number && data.subtotal_inr >= 0 && data.subtotal_inr <= 100000000000
+        && data.gst_rate is number && data.gst_rate >= 0 && data.gst_rate <= 100
+        && data.gst_amount_inr is number && data.gst_amount_inr >= 0 && data.gst_amount_inr <= 100000000000
+        && data.payment_status is string && data.payment_status in ['paid', 'pending', 'overdue', 'approved']
+        && data.payment_method is string && data.payment_method.size() <= 80
+        && data.invoice_number is string && data.invoice_number.size() <= 60
+        && data.party_gstin is string && data.party_gstin.size() <= 40
+        && data.due_date is string && data.due_date.size() <= 40
+        && data.bank_account is string && data.bank_account.size() <= 100
+        && data.paid_for is string && data.paid_for.size() <= 80
+        && data.funding_source is string && data.funding_source.size() <= 100
+        && data.project_name is string && data.project_name.size() <= 100
+        && data.party_contact is string && data.party_contact.size() <= 100
+        && data.equity_or_terms is string && data.equity_or_terms.size() <= 160
+        && data.paid_by_name is string && data.paid_by_name.size() <= 100
+        && data.round_stage is string && data.round_stage.size() <= 80
+        && data.equity_percent is number && data.equity_percent >= 0 && data.equity_percent <= 100
+        && data.valuation_inr is number && data.valuation_inr >= 0 && data.valuation_inr <= 1000000000000
+        && data.capital_allocation is string && data.capital_allocation.size() <= 240
+        && data.reference_code is string && data.reference_code.size() <= 80
+        && data.entry_date is string && data.entry_date.size() <= 40
+        && data.notes is string && data.notes.size() <= 1000
+        && data.created_by_id is string && data.created_by_id.size() <= 80
+        && data.created_by_name is string && data.created_by_name.size() <= 120
+        && data.created_at is string && data.created_at.size() <= 60
+        && data.updated_at is string && data.updated_at.size() <= 60
+        && data.syncedAt is timestamp;
+    }
+
+    function isValidVaultFinanceNote(data, noteId) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'content', 'author_id', 'author_name',
+          'author_role', 'created_at', 'updated_at', 'syncedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'content', 'author_id', 'author_name',
+          'author_role', 'created_at', 'updated_at', 'syncedAt'
+        ])
+        && data.id is string && data.id == noteId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category.size() <= 80
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 3000
+        && data.author_id is string && data.author_id.size() <= 80
+        && data.author_name is string && data.author_name.size() <= 120
+        && data.author_role is string && data.author_role.size() <= 40
+        && data.created_at is string && data.created_at.size() <= 60
+        && data.updated_at is string && data.updated_at.size() <= 60
+        && data.syncedAt is timestamp;
+    }
+
+    function isValidVaultRecord(data, recordId) {
+      return data.keys().hasAll(['id', 'table', 'record', 'syncedAt'])
+        && data.keys().hasOnly(['id', 'table', 'record', 'syncedAt'])
+        && data.id is string && data.id == recordId && isValidId(data.id)
+        && data.table is string && data.table in [
+          'role_permission_overrides',
+          'departments',
+          'projects',
+          'tasks',
+          'company_decisions',
+          'marketing_campaigns',
+          'attendance_logs',
+          'student_records',
+          'studio_inquiries',
+          'job_applications',
+          'notifications',
+          'audit_logs'
+        ]
+        && data.record is map && data.record.keys().size() >= 1 && data.record.keys().size() <= 40
+        && data.syncedAt is timestamp;
+    }
+
+    // --- Executive Vault Cloud Persistence Collections (Strictly isAdmin() Only) ---
+    match /vaultMeta/{docId} {
+      allow get: if isAdmin() && isValidId(docId) && docId == 'state';
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidId(docId)
+        && docId == 'state'
+        && isValidVaultMeta(incoming())
+        && incoming().syncedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /vaultStaff/{staffId} {
+      allow get: if isAdmin() && isValidId(staffId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && isValidId(staffId)
+        && isValidVaultStaff(incoming(), staffId)
+        && incoming().syncedAt == request.time;
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    match /vaultFinance/{entryId} {
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && isValidId(entryId)
+        && isValidVaultFinance(incoming(), entryId)
+        && incoming().syncedAt == request.time;
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    match /vaultFinanceNotes/{noteId} {
+      allow get: if isAdmin() && isValidId(noteId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && isValidId(noteId)
+        && isValidVaultFinanceNote(incoming(), noteId)
+        && incoming().syncedAt == request.time;
+      allow delete: if isAdmin() && isValidId(noteId);
+    }
+
+    match /vaultRecords/{recordId} {
+      allow get: if isAdmin() && isValidId(recordId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && isValidId(recordId)
+        && isValidVaultRecord(incoming(), recordId)
+        && incoming().syncedAt == request.time;
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
   }
 }

@@ -18,7 +18,12 @@ import {
   type ExecutiveRoleCode,
   type PermissionKey,
 } from './rbac.ts';
-import { broadcastAdminEvent, disconnectUserSockets, registerAdminSseClient } from './realtimeHub.ts';
+import {
+  broadcastAdminEvent,
+  broadcastSiteEvent,
+  disconnectUserSockets,
+  registerAdminSseClient,
+} from './realtimeHub.ts';
 
 export interface StaffAccountRow {
   id: string;
@@ -106,6 +111,7 @@ if (!DB_PATH.startsWith(DATA_DIR + path.sep)) {
 
 const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA synchronous = FULL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
 db.exec(`
@@ -385,8 +391,25 @@ const FINANCE_MIGRATIONS = [
   "ALTER TABLE finance_entries ADD COLUMN party_contact TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE finance_entries ADD COLUMN equity_or_terms TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE finance_entries ADD COLUMN paid_by_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE finance_entries ADD COLUMN round_stage TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE finance_entries ADD COLUMN equity_percent REAL NOT NULL DEFAULT 0",
+  "ALTER TABLE finance_entries ADD COLUMN valuation_inr REAL NOT NULL DEFAULT 0",
+  "ALTER TABLE finance_entries ADD COLUMN capital_allocation TEXT NOT NULL DEFAULT ''",
 ];
 for (const sql of FINANCE_MIGRATIONS) {
+  try {
+    db.exec(sql);
+  } catch {
+    // Column already exists
+  }
+}
+
+// Non-destructive inquiry columns for linking authenticated clients & public Studio responses
+const INQUIRY_MIGRATIONS = [
+  "ALTER TABLE studio_inquiries ADD COLUMN user_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE studio_inquiries ADD COLUMN client_note TEXT NOT NULL DEFAULT ''",
+];
+for (const sql of INQUIRY_MIGRATIONS) {
   try {
     db.exec(sql);
   } catch {
@@ -1271,6 +1294,346 @@ function checkPublicRateLimit(ip: string): boolean {
   return true;
 }
 
+// --- FIREBASE STUDIO ADMIN ID TOKEN VERIFICATION (RS256 PUBLIC X.509 CERTS, ZERO IAM REQUIRED) ---
+const FIREBASE_ADMIN_EMAIL = 'developersstudios6@gmail.com';
+let cachedFirebaseProjectId: string | null = null;
+function getFirebaseProjectId(): string {
+  if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    cachedFirebaseProjectId = typeof parsed.projectId === 'string' ? parsed.projectId : '';
+  } catch {
+    cachedFirebaseProjectId = '';
+  }
+  return cachedFirebaseProjectId;
+}
+
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
+    return cachedGoogleCerts.certs;
+  }
+  const res = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!res.ok) throw new Error('Unable to fetch Google token verification certificates.');
+  const certs = (await res.json()) as Record<string, string>;
+  const cc = res.headers.get('cache-control') || '';
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cc);
+  const ttlSec = maxAgeMatch ? Math.min(21600, Math.max(300, Number(maxAgeMatch[1]))) : 3600;
+  cachedGoogleCerts = { certs, expiresAt: now + ttlSec * 1000 };
+  return certs;
+}
+
+export interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  name: string;
+  isStudioAdmin: boolean;
+}
+
+export async function verifyFirebaseUserToken(
+  idToken: string | undefined
+): Promise<VerifiedFirebaseUser | null> {
+  if (!idToken || typeof idToken !== 'string') return null;
+  const parts = idToken.trim().split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  try {
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+    };
+
+    const projectId = getFirebaseProjectId();
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!projectId || payload.aud !== projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+    if (!payload.sub || typeof payload.sub !== 'string') return null;
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+    if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+    if (payload.email_verified !== true) return null;
+    if (typeof payload.email !== 'string' || !payload.email.includes('@')) return null;
+
+    const certs = await getGoogleSecureTokenCerts();
+    const certPem = certs[header.kid];
+    if (!certPem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const signature = Buffer.from(sigB64, 'base64url');
+    if (!verifier.verify(certPem, signature)) return null;
+
+    const email = payload.email.toLowerCase();
+    return {
+      uid: payload.sub,
+      email,
+      name: typeof payload.name === 'string' ? payload.name.slice(0, 100) : '',
+      isStudioAdmin: email === FIREBASE_ADMIN_EMAIL,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyFirebaseStudioAdminToken(
+  idToken: string | undefined
+): Promise<{ uid: string; email: string } | null> {
+  const verified = await verifyFirebaseUserToken(idToken);
+  if (!verified || !verified.isStudioAdmin) return null;
+  return { uid: verified.uid, email: verified.email };
+}
+
+export function authenticateExecutiveBearer(authHeader: string | undefined): {
+  user: StaffAccountRow;
+  role: ExecutiveRoleCode;
+  perms: Set<PermissionKey>;
+} | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const rawToken = authHeader.slice(7).trim();
+  const verified = rawToken ? verifySessionToken(rawToken) : null;
+  if (!verified) return null;
+  const userRow = db.prepare('SELECT * FROM staff_accounts WHERE id = ? AND status = ?').get(verified.userId, 'active') as
+    | StaffAccountRow
+    | undefined;
+  if (!userRow) return null;
+  const resolved = getEffectivePermissionsForUser(userRow);
+  return { user: userRow, role: resolved.role, perms: resolved.perms };
+}
+
+export interface PublicTeamMember {
+  id: string;
+  fullName: string;
+  roleCode: ExecutiveRoleCode;
+  title: string;
+  department: string;
+  bio: string;
+  skills: string[];
+  seniorityRank: number;
+}
+
+export function getPublicLeadershipRoster(): PublicTeamMember[] {
+  const rows = db
+    .prepare(
+      `SELECT id, full_name, role_code, title, department, bio, skills_json, seniority_rank
+       FROM staff_accounts
+       WHERE status = 'active'
+       ORDER BY seniority_rank ASC, created_at ASC
+       LIMIT 30`
+    )
+    .all() as Array<{
+    id: string;
+    full_name: string;
+    role_code: string;
+    title: string;
+    department: string;
+    bio: string;
+    skills_json: string;
+    seniority_rank: number;
+  }>;
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    fullName: String(r.full_name || ''),
+    roleCode: normalizeRoleCode(String(r.role_code || 'TEAM_MEMBER')),
+    title: String(r.title || ''),
+    department: String(r.department || ''),
+    bio: String(r.bio || ''),
+    skills: parseJsonArray(String(r.skills_json || '[]')).slice(0, 10),
+    seniorityRank: Number(r.seniority_rank) || 4,
+  }));
+}
+
+export const vaultDb = db;
+export const pushExecutiveNotification = pushNotification;
+export const writeExecutiveAudit = writeAudit;
+
+function getVaultRevision(): number {
+  const row = db.prepare("SELECT value FROM vault_meta WHERE key = 'vault_revision'").get() as
+    | { value: string }
+    | undefined;
+  const n = row ? Number(row.value) : 0;
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+export function bumpVaultRevision(): number {
+  const next = getVaultRevision() + 1;
+  const now = new Date().toISOString();
+  try {
+    db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('vault_revision', ?)").run(String(next));
+    db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('last_mutated_at', ?)").run(now);
+    db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+  } catch {
+    // non-fatal
+  }
+  broadcastAdminEvent('vault:changed', { revision: next, updatedAt: now }, () => true);
+  return next;
+}
+
+const SYNCED_OPERATIONAL_TABLES = [
+  'role_permission_overrides',
+  'departments',
+  'projects',
+  'tasks',
+  'company_decisions',
+  'marketing_campaigns',
+  'attendance_logs',
+  'student_records',
+  'studio_inquiries',
+  'job_applications',
+  'notifications',
+  'audit_logs',
+] as const;
+
+type SyncedOperationalTable = (typeof SYNCED_OPERATIONAL_TABLES)[number];
+
+function sanitizeDocId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return cleaned || `rec_${crypto.randomUUID().slice(0, 10)}`;
+}
+
+function exportVaultSnapshot() {
+  const staffRows = db.prepare('SELECT * FROM staff_accounts ORDER BY seniority_rank ASC, created_at ASC').all() as unknown as StaffAccountRow[];
+  const financeRows = db.prepare('SELECT * FROM finance_entries ORDER BY created_at DESC LIMIT 500').all() as Array<Record<string, unknown>>;
+  const financeNoteRows = db.prepare('SELECT * FROM finance_notes ORDER BY updated_at DESC LIMIT 200').all() as Array<Record<string, unknown>>;
+
+  const staff = staffRows.map((r) => ({
+    id: sanitizeDocId(String(r.id)),
+    username: String(r.username || '').slice(0, 60),
+    full_name: String(r.full_name || '').slice(0, 120),
+    role_code: String(r.role_code || 'TEAM_MEMBER').slice(0, 40),
+    title: String(r.title || '').slice(0, 120),
+    seniority_rank: Math.max(1, Math.min(20, Number(r.seniority_rank) || 4)),
+    department: String(r.department || '').slice(0, 100),
+    email: String(r.email || '').slice(0, 160),
+    phone: String(r.phone || '').slice(0, 30),
+    skills: parseJsonArray(String(r.skills_json || '[]')).slice(0, 50),
+    compensation_note: String(r.compensation_note || '').slice(0, 200),
+    bio: String(r.bio || '').slice(0, 500),
+    status: r.status === 'inactive' ? 'inactive' : 'active',
+    password_hash: String(r.password_hash || '').slice(0, 260),
+    created_at: String(r.created_at || '').slice(0, 60),
+    updated_at: String(r.updated_at || '').slice(0, 60),
+    last_login_at: String(r.last_login_at || '').slice(0, 60),
+  }));
+
+  const finance = financeRows.map((r) => ({
+    id: sanitizeDocId(String(r.id)),
+    entry_type: String(r.entry_type || 'income'),
+    title: String(r.title || '').slice(0, 140),
+    category: String(r.category || '').slice(0, 100),
+    party_name: String(r.party_name || '').slice(0, 140),
+    amount_inr: Math.max(0, Number(r.amount_inr) || 0),
+    subtotal_inr: Math.max(0, Number(r.subtotal_inr) || Number(r.amount_inr) || 0),
+    gst_rate: Math.max(0, Math.min(100, Number(r.gst_rate) || 0)),
+    gst_amount_inr: Math.max(0, Number(r.gst_amount_inr) || 0),
+    payment_status: String(r.payment_status || 'paid'),
+    payment_method: String(r.payment_method || 'UPI').slice(0, 80),
+    invoice_number: String(r.invoice_number || '').slice(0, 60),
+    party_gstin: String(r.party_gstin || '').slice(0, 40),
+    due_date: String(r.due_date || '').slice(0, 40),
+    bank_account: String(r.bank_account || '').slice(0, 100),
+    paid_for: String(r.paid_for || 'Our Company').slice(0, 80),
+    funding_source: String(r.funding_source || '').slice(0, 100),
+    project_name: String(r.project_name || '').slice(0, 100),
+    party_contact: String(r.party_contact || '').slice(0, 100),
+    equity_or_terms: String(r.equity_or_terms || '').slice(0, 160),
+    paid_by_name: String(r.paid_by_name || '').slice(0, 100),
+    round_stage: String(r.round_stage || '').slice(0, 80),
+    equity_percent: Math.max(0, Math.min(100, Number(r.equity_percent) || 0)),
+    valuation_inr: Math.max(0, Number(r.valuation_inr) || 0),
+    capital_allocation: String(r.capital_allocation || '').slice(0, 240),
+    reference_code: String(r.reference_code || '').slice(0, 80),
+    entry_date: String(r.entry_date || '').slice(0, 40),
+    notes: String(r.notes || '').slice(0, 1000),
+    created_by_id: String(r.created_by_id || '').slice(0, 80),
+    created_by_name: String(r.created_by_name || '').slice(0, 120),
+    created_at: String(r.created_at || '').slice(0, 60),
+    updated_at: String(r.updated_at || '').slice(0, 60),
+  }));
+
+  const financeNotes = financeNoteRows.map((r) => ({
+    id: sanitizeDocId(String(r.id)),
+    title: String(r.title || '').slice(0, 140),
+    category: String(r.category || 'General').slice(0, 80),
+    content: String(r.content || '').slice(0, 3000),
+    author_id: String(r.author_id || '').slice(0, 80),
+    author_name: String(r.author_name || '').slice(0, 120),
+    author_role: String(r.author_role || '').slice(0, 40),
+    created_at: String(r.created_at || '').slice(0, 60),
+    updated_at: String(r.updated_at || '').slice(0, 60),
+  }));
+
+  const records: Array<{ id: string; table: SyncedOperationalTable; record: Record<string, unknown> }> = [];
+  const tableQueries: Array<{ table: SyncedOperationalTable; sql: string; idFn: (r: Record<string, unknown>) => string }> = [
+    {
+      table: 'role_permission_overrides',
+      sql: 'SELECT * FROM role_permission_overrides',
+      idFn: (r) => sanitizeDocId(`rpo_${String(r.role_code)}_${String(r.permission_key)}`),
+    },
+    { table: 'departments', sql: 'SELECT * FROM departments', idFn: (r) => sanitizeDocId(`dept_${String(r.id)}`) },
+    { table: 'projects', sql: 'SELECT * FROM projects LIMIT 120', idFn: (r) => sanitizeDocId(`proj_${String(r.id)}`) },
+    { table: 'tasks', sql: 'SELECT * FROM tasks LIMIT 250', idFn: (r) => sanitizeDocId(`task_${String(r.id)}`) },
+    { table: 'company_decisions', sql: 'SELECT * FROM company_decisions LIMIT 120', idFn: (r) => sanitizeDocId(`dec_${String(r.id)}`) },
+    { table: 'marketing_campaigns', sql: 'SELECT * FROM marketing_campaigns LIMIT 120', idFn: (r) => sanitizeDocId(`mkt_${String(r.id)}`) },
+    { table: 'attendance_logs', sql: 'SELECT * FROM attendance_logs ORDER BY work_date DESC LIMIT 200', idFn: (r) => sanitizeDocId(`att_${String(r.id)}`) },
+    { table: 'student_records', sql: 'SELECT * FROM student_records LIMIT 200', idFn: (r) => sanitizeDocId(`stu_${String(r.id)}`) },
+    { table: 'studio_inquiries', sql: 'SELECT * FROM studio_inquiries ORDER BY created_at DESC LIMIT 200', idFn: (r) => sanitizeDocId(`inq_${String(r.id)}`) },
+    { table: 'job_applications', sql: 'SELECT * FROM job_applications ORDER BY submitted_at DESC LIMIT 150', idFn: (r) => sanitizeDocId(`app_${String(r.id)}`) },
+    { table: 'notifications', sql: 'SELECT * FROM notifications ORDER BY created_at DESC LIMIT 100', idFn: (r) => sanitizeDocId(`ntf_${String(r.id)}`) },
+    { table: 'audit_logs', sql: 'SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 150', idFn: (r) => sanitizeDocId(`aud_${String(r.id)}`) },
+  ];
+
+  for (const tq of tableQueries) {
+    const rows = db.prepare(tq.sql).all() as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const cleanRecord: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(row)) {
+        if (k === 'skills_json' || k === 'assigned_ids_json') {
+          cleanRecord[k === 'skills_json' ? 'skills' : 'assignedIds'] = parseJsonArray(String(v || '[]'));
+        } else if (v === null || v === undefined) {
+          cleanRecord[k] = '';
+        } else if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          cleanRecord[k] = v;
+        }
+      }
+      records.push({
+        id: tq.idFn(row),
+        table: tq.table,
+        record: cleanRecord,
+      });
+    }
+  }
+
+  return {
+    meta: {
+      claimed: isVaultClaimed(),
+      vaultRevision: getVaultRevision(),
+      staffCount: staff.length,
+      financeCount: finance.length,
+    },
+    staff,
+    finance,
+    financeNotes,
+    records,
+  };
+}
+
 export function createAdminVaultRouter(): express.Router {
   const router = express.Router();
 
@@ -1278,6 +1641,23 @@ export function createAdminVaultRouter(): express.Router {
   if (isVaultClaimed()) {
     seedEnterpriseStarterDataOnce();
   }
+
+  // Automatically bump revision & broadcast vault:changed on any successful mutation
+  router.use((req, res, next) => {
+    if (
+      ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method) &&
+      !req.path.startsWith('/login') &&
+      !req.path.startsWith('/logout') &&
+      !req.path.startsWith('/vault/')
+    ) {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 400) {
+          bumpVaultRevision();
+        }
+      });
+    }
+    next();
+  });
 
   // --- PUBLIC STATUS, BOOTSTRAP, LOGIN, APPLICATIONS & INVITE REGISTRATION ---
   router.get('/status', (_req, res) => {
@@ -1296,7 +1676,483 @@ export function createAdminVaultRouter(): express.Router {
         COO: getEnvPasscodeForRole('COO') !== null,
       },
       activeExecutiveCount: staffCount,
+      vaultRevision: getVaultRevision(),
     });
+  });
+
+  // --- DURABLE FIRESTORE CLOUD VAULT EXPORT & HYDRATE ---
+  router.get('/vault/export', async (req, res) => {
+    const firebaseToken = typeof req.headers['x-firebase-id-token'] === 'string' ? req.headers['x-firebase-id-token'] : undefined;
+    const fbAdmin = await verifyFirebaseStudioAdminToken(firebaseToken);
+
+    let authorized = Boolean(fbAdmin);
+    if (!authorized) {
+      const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+      const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const verified = rawToken ? verifySessionToken(rawToken) : null;
+      if (verified) {
+        const userRow = db.prepare('SELECT * FROM staff_accounts WHERE id = ? AND status = ?').get(verified.userId, 'active') as
+          | StaffAccountRow
+          | undefined;
+        if (userRow && AUDIT_AUTHORIZED_ROLES.has(normalizeRoleCode(userRow.role_code))) {
+          authorized = true;
+        }
+      }
+    }
+
+    if (!authorized) {
+      res.status(403).json({ error: 'Cloud Vault export requires verified Studio Admin or Executive session.' });
+      return;
+    }
+
+    res.json(exportVaultSnapshot());
+  });
+
+  router.post('/vault/hydrate', async (req, res) => {
+    const firebaseToken = typeof req.headers['x-firebase-id-token'] === 'string' ? req.headers['x-firebase-id-token'] : undefined;
+    const fbAdmin = await verifyFirebaseStudioAdminToken(firebaseToken);
+
+    let isExecLeader = false;
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = rawToken ? verifySessionToken(rawToken) : null;
+    if (verified) {
+      const userRow = db.prepare('SELECT * FROM staff_accounts WHERE id = ? AND status = ?').get(verified.userId, 'active') as
+        | StaffAccountRow
+        | undefined;
+      if (userRow && FINANCE_AUTHORIZED_ROLES.has(normalizeRoleCode(userRow.role_code))) {
+        isExecLeader = true;
+      }
+    }
+
+    if (!fbAdmin && !isExecLeader) {
+      res.status(403).json({ error: 'Cloud Vault restore requires verified Studio Admin (Google) or CEO/CFO session.' });
+      return;
+    }
+
+    const force = Boolean(req.body?.force);
+    const alreadyClaimed = isVaultClaimed();
+    if (alreadyClaimed && !force) {
+      res.json({
+        restored: false,
+        reason: 'already_initialized',
+        vaultRevision: getVaultRevision(),
+      });
+      return;
+    }
+
+    const staffList = Array.isArray(req.body?.staff) ? (req.body.staff as Array<Record<string, unknown>>) : [];
+    const financeList = Array.isArray(req.body?.finance) ? (req.body.finance as Array<Record<string, unknown>>) : [];
+    const notesList = Array.isArray(req.body?.financeNotes) ? (req.body.financeNotes as Array<Record<string, unknown>>) : [];
+    const recordsList = Array.isArray(req.body?.records) ? (req.body.records as Array<Record<string, unknown>>) : [];
+    const incomingRevision = Math.max(1, Math.round(Number(req.body?.meta?.vaultRevision) || 1));
+
+    if (staffList.length === 0) {
+      res.status(400).json({ error: 'Cloud backup contains no executive staff accounts to restore.' });
+      return;
+    }
+
+    try {
+      db.exec('BEGIN IMMEDIATE');
+
+      // Clear & restore core tables cleanly from cloud source of truth
+      db.exec('DELETE FROM staff_accounts;');
+      db.exec('DELETE FROM finance_entries;');
+      db.exec('DELETE FROM finance_notes;');
+      db.exec('DELETE FROM role_permission_overrides;');
+      db.exec('DELETE FROM departments;');
+      db.exec('DELETE FROM projects;');
+      db.exec('DELETE FROM tasks;');
+      db.exec('DELETE FROM company_decisions;');
+      db.exec('DELETE FROM marketing_campaigns;');
+      db.exec('DELETE FROM attendance_logs;');
+      db.exec('DELETE FROM student_records;');
+      db.exec('DELETE FROM studio_inquiries;');
+      db.exec('DELETE FROM job_applications;');
+      db.exec('DELETE FROM notifications;');
+      db.exec('DELETE FROM audit_logs;');
+
+      const staffStmt = db.prepare(
+        `INSERT OR REPLACE INTO staff_accounts (
+          id, username, full_name, role_code, title, seniority_rank, department,
+          email, phone, skills_json, compensation_note, bio, status, password_hash,
+          created_at, updated_at, last_login_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of staffList) {
+        const id = cleanStr(s.id, 80);
+        const username = cleanStr(s.username, 60);
+        const passwordHash = typeof s.password_hash === 'string' ? s.password_hash.slice(0, 260) : '';
+        if (!id || !username || passwordHash.length < 10) continue;
+        const skillsArr = Array.isArray(s.skills)
+          ? s.skills.filter((x): x is string => typeof x === 'string').slice(0, 50)
+          : [];
+        staffStmt.run(
+          id,
+          username,
+          cleanStr(s.full_name, 120) || username,
+          normalizeRoleCode(cleanStr(s.role_code, 40)),
+          cleanStr(s.title, 120),
+          Math.max(1, Math.min(20, Number(s.seniority_rank) || 4)),
+          cleanStr(s.department, 100),
+          cleanStr(s.email, 160),
+          cleanStr(s.phone, 30),
+          JSON.stringify(skillsArr),
+          cleanStr(s.compensation_note, 200),
+          cleanStr(s.bio, 500),
+          s.status === 'inactive' ? 'inactive' : 'active',
+          passwordHash,
+          cleanStr(s.created_at, 60) || new Date().toISOString(),
+          cleanStr(s.updated_at, 60) || new Date().toISOString(),
+          cleanStr(s.last_login_at, 60) || null
+        );
+      }
+
+      const finStmt = db.prepare(
+        `INSERT OR REPLACE INTO finance_entries (
+          id, entry_type, title, category, party_name, amount_inr, subtotal_inr, gst_rate, gst_amount_inr,
+          payment_status, payment_method, invoice_number, party_gstin, due_date, bank_account,
+          paid_for, funding_source, project_name, party_contact, equity_or_terms, paid_by_name,
+          round_stage, equity_percent, valuation_inr, capital_allocation,
+          reference_code, entry_date, notes, created_by_id, created_by_name, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const f of financeList) {
+        const id = cleanStr(f.id, 80);
+        if (!id) continue;
+        finStmt.run(
+          id,
+          cleanStr(f.entry_type, 30) || 'income',
+          cleanStr(f.title, 140),
+          cleanStr(f.category, 100),
+          cleanStr(f.party_name, 140),
+          Math.max(0, Number(f.amount_inr) || 0),
+          Math.max(0, Number(f.subtotal_inr) || Number(f.amount_inr) || 0),
+          Math.max(0, Math.min(100, Number(f.gst_rate) || 0)),
+          Math.max(0, Number(f.gst_amount_inr) || 0),
+          cleanStr(f.payment_status, 20) || 'paid',
+          cleanStr(f.payment_method, 80) || 'UPI',
+          cleanStr(f.invoice_number, 60),
+          cleanStr(f.party_gstin, 40),
+          cleanStr(f.due_date, 40),
+          cleanStr(f.bank_account, 100),
+          cleanStr(f.paid_for, 80) || 'Our Company',
+          cleanStr(f.funding_source, 100),
+          cleanStr(f.project_name, 100),
+          cleanStr(f.party_contact, 100),
+          cleanStr(f.equity_or_terms, 160),
+          cleanStr(f.paid_by_name, 100),
+          cleanStr(f.round_stage, 80),
+          Math.max(0, Math.min(100, Number(f.equity_percent) || 0)),
+          Math.max(0, Number(f.valuation_inr) || 0),
+          cleanStr(f.capital_allocation, 240),
+          cleanStr(f.reference_code, 80),
+          cleanStr(f.entry_date, 40),
+          cleanStr(f.notes, 1000),
+          cleanStr(f.created_by_id, 80),
+          cleanStr(f.created_by_name, 120),
+          cleanStr(f.created_at, 60) || new Date().toISOString(),
+          cleanStr(f.updated_at, 60) || new Date().toISOString()
+        );
+      }
+
+      const noteStmt = db.prepare(
+        `INSERT OR REPLACE INTO finance_notes (
+          id, title, category, content, author_id, author_name, author_role, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const n of notesList) {
+        const id = cleanStr(n.id, 80);
+        if (!id) continue;
+        noteStmt.run(
+          id,
+          cleanStr(n.title, 140),
+          cleanStr(n.category, 80) || 'General',
+          cleanStr(n.content, 3000),
+          cleanStr(n.author_id, 80),
+          cleanStr(n.author_name, 120),
+          cleanStr(n.author_role, 40),
+          cleanStr(n.created_at, 60) || new Date().toISOString(),
+          cleanStr(n.updated_at, 60) || new Date().toISOString()
+        );
+      }
+
+      for (const item of recordsList) {
+        const tbl = String(item.table || '');
+        const rec = (item.record && typeof item.record === 'object' ? item.record : {}) as Record<string, unknown>;
+        if (tbl === 'role_permission_overrides') {
+          db.prepare(
+            `INSERT OR REPLACE INTO role_permission_overrides (role_code, permission_key, enabled, updated_by, updated_at)
+             VALUES (?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.role_code, 40),
+            cleanStr(rec.permission_key, 80),
+            Number(rec.enabled) ? 1 : 0,
+            cleanStr(rec.updated_by, 100),
+            cleanStr(rec.updated_at, 60)
+          );
+        } else if (tbl === 'departments') {
+          db.prepare(
+            `INSERT OR REPLACE INTO departments (id, name, head_name, head_role, description, budget_inr, goals, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.name, 100),
+            cleanStr(rec.head_name, 100),
+            cleanStr(rec.head_role, 40),
+            cleanStr(rec.description, 400),
+            Number(rec.budget_inr) || 0,
+            cleanStr(rec.goals, 400),
+            cleanStr(rec.updated_at, 60)
+          );
+        } else if (tbl === 'projects') {
+          const assignedIds = Array.isArray(rec.assignedIds) ? rec.assignedIds : [];
+          db.prepare(
+            `INSERT OR REPLACE INTO projects (
+              id, name, code, category, status, progress_percent, lead_id, lead_name, department,
+              assigned_ids_json, due_date, summary, created_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.name, 140),
+            cleanStr(rec.code, 40),
+            cleanStr(rec.category, 60),
+            cleanStr(rec.status, 30),
+            Number(rec.progress_percent) || 0,
+            cleanStr(rec.lead_id, 80),
+            cleanStr(rec.lead_name, 100),
+            cleanStr(rec.department, 100),
+            JSON.stringify(assignedIds),
+            cleanStr(rec.due_date, 30),
+            cleanStr(rec.summary, 600),
+            cleanStr(rec.created_by, 100),
+            cleanStr(rec.created_at, 60),
+            cleanStr(rec.updated_at, 60)
+          );
+        } else if (tbl === 'tasks') {
+          db.prepare(
+            `INSERT OR REPLACE INTO tasks (
+              id, project_id, project_name, title, description, task_type, priority, status,
+              assignee_id, assignee_name, assignee_role, due_date, created_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.project_id, 80),
+            cleanStr(rec.project_name, 140),
+            cleanStr(rec.title, 160),
+            cleanStr(rec.description, 800),
+            cleanStr(rec.task_type, 60),
+            cleanStr(rec.priority, 30),
+            cleanStr(rec.status, 30),
+            cleanStr(rec.assignee_id, 80),
+            cleanStr(rec.assignee_name, 100),
+            cleanStr(rec.assignee_role, 40),
+            cleanStr(rec.due_date, 30),
+            cleanStr(rec.created_by, 100),
+            cleanStr(rec.created_at, 60),
+            cleanStr(rec.updated_at, 60)
+          );
+        } else if (tbl === 'company_decisions') {
+          db.prepare(
+            `INSERT OR REPLACE INTO company_decisions (
+              id, title, category, summary, requested_by_name, requested_by_role, status, ceo_remark, decided_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.title, 160),
+            cleanStr(rec.category, 60),
+            cleanStr(rec.summary, 1000),
+            cleanStr(rec.requested_by_name, 100),
+            cleanStr(rec.requested_by_role, 40),
+            cleanStr(rec.status, 30),
+            cleanStr(rec.ceo_remark, 500),
+            cleanStr(rec.decided_at, 60) || null,
+            cleanStr(rec.created_at, 60)
+          );
+        } else if (tbl === 'marketing_campaigns') {
+          db.prepare(
+            `INSERT OR REPLACE INTO marketing_campaigns (
+              id, name, channel, status, budget_inr, spent_inr, impressions, leads_generated, conversions,
+              start_date, notes, updated_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.name, 140),
+            cleanStr(rec.channel, 80),
+            cleanStr(rec.status, 30),
+            Number(rec.budget_inr) || 0,
+            Number(rec.spent_inr) || 0,
+            Number(rec.impressions) || 0,
+            Number(rec.leads_generated) || 0,
+            Number(rec.conversions) || 0,
+            cleanStr(rec.start_date, 30),
+            cleanStr(rec.notes, 600),
+            cleanStr(rec.updated_by, 100),
+            cleanStr(rec.created_at, 60),
+            cleanStr(rec.updated_at, 60)
+          );
+        } else if (tbl === 'attendance_logs') {
+          db.prepare(
+            `INSERT OR REPLACE INTO attendance_logs (
+              id, staff_id, staff_name, staff_role, work_date, check_in_at, check_out_at, status, note, updated_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.staff_id, 80),
+            cleanStr(rec.staff_name, 100),
+            cleanStr(rec.staff_role, 40),
+            cleanStr(rec.work_date, 30),
+            cleanStr(rec.check_in_at, 60) || null,
+            cleanStr(rec.check_out_at, 60) || null,
+            cleanStr(rec.status, 30),
+            cleanStr(rec.note, 400),
+            cleanStr(rec.updated_by, 100)
+          );
+        } else if (tbl === 'student_records') {
+          const skillsArr = Array.isArray(rec.skills) ? rec.skills : [];
+          db.prepare(
+            `INSERT OR REPLACE INTO student_records (
+              id, full_name, email, phone, program, plan_tier, batch_or_school, city, skills_json,
+              fee_paid_inr, fee_due_inr, status, progress_percent, mentor_name, notes, updated_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.full_name, 120),
+            cleanStr(rec.email, 160),
+            cleanStr(rec.phone, 30),
+            cleanStr(rec.program, 100),
+            cleanStr(rec.plan_tier, 60),
+            cleanStr(rec.batch_or_school, 120),
+            cleanStr(rec.city, 80),
+            JSON.stringify(skillsArr),
+            Number(rec.fee_paid_inr) || 0,
+            Number(rec.fee_due_inr) || 0,
+            cleanStr(rec.status, 30) || 'active',
+            Number(rec.progress_percent) || 0,
+            cleanStr(rec.mentor_name, 100),
+            cleanStr(rec.notes, 600),
+            cleanStr(rec.updated_by, 100),
+            cleanStr(rec.created_at, 60),
+            cleanStr(rec.updated_at, 60)
+          );
+        } else if (tbl === 'studio_inquiries') {
+          db.prepare(
+            `INSERT OR REPLACE INTO studio_inquiries (
+              id, user_id, full_name, email, phone, service_type, budget, description, status, priority,
+              assigned_to_id, assigned_to_name, assigned_to_role, escalated_to_senior,
+              senior_status, senior_remark, internal_notes, client_note, reviewed_by_senior_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.user_id, 128),
+            cleanStr(rec.full_name, 120),
+            cleanStr(rec.email, 160),
+            cleanStr(rec.phone, 30),
+            cleanStr(rec.service_type, 80),
+            cleanStr(rec.budget, 80),
+            cleanStr(rec.description, 2000),
+            cleanStr(rec.status, 30) || 'new',
+            cleanStr(rec.priority, 30) || 'normal',
+            cleanStr(rec.assigned_to_id, 80),
+            cleanStr(rec.assigned_to_name, 100),
+            cleanStr(rec.assigned_to_role, 40),
+            Number(rec.escalated_to_senior) ? 1 : 0,
+            cleanStr(rec.senior_status, 30) || 'pending',
+            cleanStr(rec.senior_remark, 500),
+            cleanStr(rec.internal_notes, 1000),
+            cleanStr(rec.client_note, 500),
+            cleanStr(rec.reviewed_by_senior_at, 60) || null,
+            cleanStr(rec.created_at, 60),
+            cleanStr(rec.updated_at, 60)
+          );
+        } else if (tbl === 'job_applications') {
+          const skillsArr = Array.isArray(rec.skills) ? rec.skills : [];
+          db.prepare(
+            `INSERT OR REPLACE INTO job_applications (
+              id, full_name, phone, email, applying_position, skills_json, experience_level,
+              portfolio_url, resume_file_name, resume_stored_name, resume_mime, why_join,
+              status, hr_notes, interview_date, recommended_role, ceo_decision_note,
+              approved_by_ceo_at, account_activated, submitted_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.full_name, 120),
+            cleanStr(rec.phone, 30),
+            cleanStr(rec.email, 160),
+            cleanStr(rec.applying_position, 100),
+            JSON.stringify(skillsArr),
+            cleanStr(rec.experience_level, 60),
+            cleanStr(rec.portfolio_url, 300),
+            cleanStr(rec.resume_file_name, 160),
+            cleanStr(rec.resume_stored_name, 160),
+            cleanStr(rec.resume_mime, 80),
+            cleanStr(rec.why_join, 2000),
+            cleanStr(rec.status, 30) || 'pending',
+            cleanStr(rec.hr_notes, 1000),
+            cleanStr(rec.interview_date, 40),
+            cleanStr(rec.recommended_role, 40) || 'TEAM_MEMBER',
+            cleanStr(rec.ceo_decision_note, 600),
+            cleanStr(rec.approved_by_ceo_at, 60) || null,
+            Number(rec.account_activated) ? 1 : 0,
+            cleanStr(rec.submitted_at, 60),
+            cleanStr(rec.updated_at, 60)
+          );
+        } else if (tbl === 'notifications') {
+          db.prepare(
+            `INSERT OR REPLACE INTO notifications (
+              id, target_role, target_user_id, title, message, severity, is_read, created_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.target_role, 40) || 'ALL',
+            cleanStr(rec.target_user_id, 80),
+            cleanStr(rec.title, 140),
+            cleanStr(rec.message, 500),
+            cleanStr(rec.severity, 20) || 'info',
+            Number(rec.is_read) ? 1 : 0,
+            cleanStr(rec.created_by, 100),
+            cleanStr(rec.created_at, 60)
+          );
+        } else if (tbl === 'audit_logs') {
+          db.prepare(
+            `INSERT OR REPLACE INTO audit_logs (
+              id, actor_id, actor_name, actor_role, action, target_type, target_summary, ip_address, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            cleanStr(rec.id, 80),
+            cleanStr(rec.actor_id, 80),
+            cleanStr(rec.actor_name, 100),
+            cleanStr(rec.actor_role, 40),
+            cleanStr(rec.action, 80),
+            cleanStr(rec.target_type, 40),
+            cleanStr(rec.target_summary, 240),
+            cleanStr(rec.ip_address, 64),
+            cleanStr(rec.created_at, 60)
+          );
+        }
+      }
+
+      db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('claimed', '1')").run();
+      db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('seeded_v2', '1')").run();
+      db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('finance_zero_reset_v1', '1')").run();
+      db.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('vault_revision', ?)").run(String(incomingRevision));
+      db.exec('COMMIT');
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+
+      res.json({
+        restored: true,
+        staffCount: staffList.length,
+        financeCount: financeList.length,
+        vaultRevision: incomingRevision,
+      });
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to hydrate vault from cloud backup.' });
+    }
   });
 
   router.post('/bootstrap', (req, res) => {
@@ -2175,6 +3031,7 @@ export function createAdminVaultRouter(): express.Router {
 
     const created = db.prepare('SELECT * FROM staff_accounts WHERE id = ?').get(id) as unknown as StaffAccountRow;
     broadcastAdminEvent('staff:created', toSafeStaff(created, false), (c) => c.perms.has('staff.view'));
+    broadcastSiteEvent('site:team_updated', { team: getPublicLeadershipRoster() });
     res.status(201).json({ staff: toSafeStaff(created, perms.has('finance.view_full')) });
   });
 
@@ -2313,6 +3170,7 @@ export function createAdminVaultRouter(): express.Router {
 
     const updated = db.prepare('SELECT * FROM staff_accounts WHERE id = ?').get(target.id) as unknown as StaffAccountRow;
     broadcastAdminEvent('staff:updated', toSafeStaff(updated, false), (c) => c.perms.has('staff.view'));
+    broadcastSiteEvent('site:team_updated', { team: getPublicLeadershipRoster() });
     res.json({ staff: toSafeStaff(updated, perms.has('finance.view_full') || isSelf) });
   });
 
@@ -2343,6 +3201,7 @@ export function createAdminVaultRouter(): express.Router {
         getClientIp(req)
       );
       broadcastAdminEvent('staff:deleted', { id: targetId }, (c) => c.perms.has('staff.view'));
+      broadcastSiteEvent('site:team_updated', { team: getPublicLeadershipRoster() });
       res.json({ ok: true });
     }
   );
@@ -2988,6 +3847,12 @@ export function createAdminVaultRouter(): express.Router {
     const partyContact = cleanStr(req.body?.partyContact, 80);
     const equityOrTerms = cleanStr(req.body?.equityOrTerms, 120);
     const paidByName = cleanStr(req.body?.paidByName, 80);
+    const roundStage = cleanStr(req.body?.roundStage, 60);
+    const rawEquityPct = Number(req.body?.equityPercent ?? 0);
+    const equityPercent = Number.isFinite(rawEquityPct) ? Math.max(0, Math.min(100, Math.round(rawEquityPct * 100) / 100)) : 0;
+    const rawValuationInr = Number(req.body?.valuationInr ?? 0);
+    const valuationInr = Number.isFinite(rawValuationInr) ? Math.max(0, Math.round(rawValuationInr * 100) / 100) : 0;
+    const capitalAllocation = cleanStr(req.body?.capitalAllocation, 220);
 
     const id = `fin_${crypto.randomUUID().slice(0, 12)}`;
     const now = new Date().toISOString();
@@ -2997,8 +3862,9 @@ export function createAdminVaultRouter(): express.Router {
         id, entry_type, title, category, party_name, amount_inr, subtotal_inr, gst_rate, gst_amount_inr,
         payment_status, payment_method, invoice_number, party_gstin, due_date, bank_account,
         paid_for, funding_source, project_name, party_contact, equity_or_terms, paid_by_name,
+        round_stage, equity_percent, valuation_inr, capital_allocation,
         reference_code, entry_date, notes, created_by_id, created_by_name, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       entryType,
@@ -3021,6 +3887,10 @@ export function createAdminVaultRouter(): express.Router {
       partyContact,
       equityOrTerms,
       paidByName,
+      roundStage,
+      equityPercent,
+      valuationInr,
+      capitalAllocation,
       cleanStr(req.body?.referenceCode, 60),
       cleanStr(req.body?.entryDate, 20) || now.slice(0, 10),
       cleanStr(req.body?.notes, 500),
@@ -3032,11 +3902,14 @@ export function createAdminVaultRouter(): express.Router {
 
     const created = db.prepare('SELECT * FROM finance_entries WHERE id = ?').get(id);
 
+    const isInvestment = entryType === 'investment';
     writeAudit(
       { id: actor.id, name: actor.full_name, role: req.execRole! },
-      'FINANCE_CREATED',
+      isInvestment ? 'INVESTMENT_LOGGED' : 'FINANCE_CREATED',
       'finance',
-      `Recorded ${entryType} (${paidFor}) ${invoiceNumber} "${title}" ₹${totalAmountInr} (GST ${gstRate}%, ${paymentMethod}).`,
+      isInvestment
+        ? `Logged investment ${invoiceNumber} from ${partyName}${roundStage ? ` (${roundStage})` : ''}: ₹${totalAmountInr}${equityPercent > 0 ? `, ${equityPercent}% equity` : ''}${capitalAllocation ? ` · Allocation: ${capitalAllocation}` : ''}.`
+        : `Recorded ${entryType} (${paidFor}) ${invoiceNumber} "${title}" ₹${totalAmountInr} (GST ${gstRate}%, ${paymentMethod}).`,
       getClientIp(req)
     );
 
@@ -3218,6 +4091,19 @@ export function createAdminVaultRouter(): express.Router {
     const partyContact = req.body?.partyContact !== undefined ? cleanStr(req.body.partyContact, 80) : String(existing.party_contact || '');
     const equityOrTerms = req.body?.equityOrTerms !== undefined ? cleanStr(req.body.equityOrTerms, 120) : String(existing.equity_or_terms || '');
     const paidByName = req.body?.paidByName !== undefined ? cleanStr(req.body.paidByName, 80) : String(existing.paid_by_name || '');
+    const roundStage = req.body?.roundStage !== undefined ? cleanStr(req.body.roundStage, 60) : String(existing.round_stage || '');
+    const equityPercent =
+      req.body?.equityPercent !== undefined && Number.isFinite(Number(req.body.equityPercent))
+        ? Math.max(0, Math.min(100, Math.round(Number(req.body.equityPercent) * 100) / 100))
+        : Number(existing.equity_percent || 0);
+    const valuationInr =
+      req.body?.valuationInr !== undefined && Number.isFinite(Number(req.body.valuationInr))
+        ? Math.max(0, Math.round(Number(req.body.valuationInr) * 100) / 100)
+        : Number(existing.valuation_inr || 0);
+    const capitalAllocation =
+      req.body?.capitalAllocation !== undefined
+        ? cleanStr(req.body.capitalAllocation, 220)
+        : String(existing.capital_allocation || '');
     const notes = req.body?.notes !== undefined ? cleanStr(req.body.notes, 500) : String(existing.notes || '');
 
     db.prepare(
@@ -3226,6 +4112,7 @@ export function createAdminVaultRouter(): express.Router {
            payment_status = ?, subtotal_inr = ?, gst_rate = ?, gst_amount_inr = ?, amount_inr = ?,
            payment_method = ?, reference_code = ?, party_gstin = ?, entry_date = ?, due_date = ?, bank_account = ?,
            paid_for = ?, funding_source = ?, project_name = ?, party_contact = ?, equity_or_terms = ?, paid_by_name = ?,
+           round_stage = ?, equity_percent = ?, valuation_inr = ?, capital_allocation = ?,
            notes = ?, updated_at = ?
        WHERE id = ?`
     ).run(
@@ -3250,6 +4137,10 @@ export function createAdminVaultRouter(): express.Router {
       partyContact,
       equityOrTerms,
       paidByName,
+      roundStage,
+      equityPercent,
+      valuationInr,
+      capitalAllocation,
       notes,
       new Date().toISOString(),
       id
@@ -3259,9 +4150,11 @@ export function createAdminVaultRouter(): express.Router {
 
     writeAudit(
       { id: req.execUser!.id, name: req.execUser!.full_name, role: req.execRole! },
-      'FINANCE_UPDATED',
+      entryType === 'investment' ? 'INVESTMENT_UPDATED' : 'FINANCE_UPDATED',
       'finance',
-      `Updated "${title}" (${paidFor}) -> ${paymentStatus}, ₹${nextTotal} (${paymentMethod}).`,
+      entryType === 'investment'
+        ? `Updated investment "${title}" (${partyName}${roundStage ? `, ${roundStage}` : ''}) -> ${paymentStatus}, ₹${nextTotal}${equityPercent > 0 ? `, ${equityPercent}% equity` : ''}.`
+        : `Updated "${title}" (${paidFor}) -> ${paymentStatus}, ₹${nextTotal} (${paymentMethod}).`,
       getClientIp(req)
     );
 

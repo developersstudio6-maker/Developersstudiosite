@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   ShieldCheck,
   Lock,
@@ -9,6 +10,7 @@ import {
   KeyRound,
   UserCheck,
   X,
+  CloudDownload,
 } from 'lucide-react';
 import {
   adminApi,
@@ -16,9 +18,13 @@ import {
   type VaultStatus,
 } from '../../lib/adminApi';
 import { STUDIO_CONTACT } from '../../data/studioData';
+import { isStudioAdmin } from '../../lib/firebase';
+import { backupVaultToFirestore, restoreVaultFromFirestore } from '../../lib/vaultCloudSync';
 
 interface ExecutiveAuthScreenProps {
   status: VaultStatus;
+  firebaseUser: User | null;
+  onConnectCloudAdmin: () => Promise<User | null>;
   onAuthenticated: (session: ExecutiveSession) => void;
   onVaultBootstrapped: () => Promise<void>;
   onClose: () => void;
@@ -26,6 +32,8 @@ interface ExecutiveAuthScreenProps {
 
 export const ExecutiveAuthScreen: React.FC<ExecutiveAuthScreenProps> = ({
   status,
+  firebaseUser,
+  onConnectCloudAdmin,
   onAuthenticated,
   onVaultBootstrapped,
   onClose,
@@ -45,11 +53,43 @@ export const ExecutiveAuthScreen: React.FC<ExecutiveAuthScreenProps> = ({
   const [cooPass, setCooPass] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
+  const [restoringCloud, setRestoringCloud] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  const handleRestoreFromCloud = async () => {
+    setError(null);
+    setInfoMsg(null);
+    setRestoringCloud(true);
+    try {
+      let adminUser = firebaseUser;
+      if (!adminUser || !isStudioAdmin(adminUser)) {
+        adminUser = await onConnectCloudAdmin();
+      }
+      if (!adminUser || !isStudioAdmin(adminUser)) {
+        setError('Sign in with Google using developersstudios6@gmail.com to restore your Cloud Vault.');
+        return;
+      }
+      const res = await restoreVaultFromFirestore({ user: adminUser, force: false });
+      if (res.action === 'restored') {
+        setInfoMsg(
+          `Restored ${res.staffCount || 0} saved executive accounts and ${res.financeCount || 0} finance records from Cloud.`
+        );
+        await onVaultBootstrapped();
+      } else {
+        setError('No saved Cloud Vault backup was found yet. Complete first-time setup below and connect Cloud Save.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to restore vault from Cloud.');
+    } finally {
+      setRestoringCloud(false);
+    }
+  };
 
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfoMsg(null);
     setSubmitting(true);
     try {
       await adminApi.bootstrap({
@@ -62,6 +102,9 @@ export const ExecutiveAuthScreen: React.FC<ExecutiveAuthScreenProps> = ({
         ctoPassword: ctoPass,
         cooPassword: cooPass,
       });
+      if (firebaseUser && isStudioAdmin(firebaseUser)) {
+        await backupVaultToFirestore({ user: firebaseUser }).catch(() => {});
+      }
       await onVaultBootstrapped();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to initialize admin accounts.');
@@ -124,6 +167,32 @@ export const ExecutiveAuthScreen: React.FC<ExecutiveAuthScreenProps> = ({
         <div className="p-5 sm:p-7 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-7">
           {!status.initialized ? (
             <form onSubmit={handleBootstrap} className="space-y-4">
+              <div className="p-3.5 rounded-2xl bg-[#D65F24]/10 border border-[#D65F24]/30 space-y-2">
+                <div className="text-xs font-bold text-white">Already set up passwords before?</div>
+                <p className="text-[11px] text-neutral-300 leading-relaxed">
+                  Restore your saved passwords, finance balances, investments, and team accounts from Firestore Cloud.
+                </p>
+                <button
+                  type="button"
+                  disabled={restoringCloud}
+                  onClick={handleRestoreFromCloud}
+                  className="w-full h-10 rounded-xl bg-white hover:bg-neutral-100 text-[#111111] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {restoringCloud ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CloudDownload className="w-4 h-4 text-[#D65F24]" />
+                  )}
+                  <span>{restoringCloud ? 'Restoring Cloud Vault...' : 'Restore Saved Vault from Cloud'}</span>
+                </button>
+              </div>
+
+              {infoMsg && (
+                <div className="p-3 rounded-xl bg-emerald-950/70 border border-emerald-700 text-emerald-200 text-xs">
+                  {infoMsg}
+                </div>
+              )}
+
               {(
                 [
                   { role: 'CEO', label: 'CEO — Anikat', user: ceoUser, setUser: setCeoUser, pass: ceoPass, setPass: setCeoPass },
